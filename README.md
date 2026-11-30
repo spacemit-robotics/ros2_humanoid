@@ -27,7 +27,8 @@ humanoid/
 - [G1 使用说明](README_g1.md)
 - [灵龙使用说明](README_linglong.md)
 - [脚本导航](scripts/README.md)
-- [灵龙 SLAM 与导航](slam_nav2.md)
+- [G1 SLAM 与导航](slam_nav2_g1.md)
+- [灵龙 SLAM 与导航](slam_nav2_linglong.md)
 
 本次分类保留单一 `humanoid` ROS 包。构建入口仍为根目录的 `CMakeLists.txt`
 和 `package.xml`；安装后的 launch、config、可执行程序和提示音仍使用原有位置，

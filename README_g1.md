@@ -16,11 +16,38 @@ Hiking 深度、RealSense 桥接及时间同步脚本见 [G1 脚本说明](scrip
   关节反馈和 pelvis IMU 姿态发布动态 TF，相机安装外参为静态 TF。
 - `g1_rgbd_slam.launch.py`：启动 RTAB-Map 建图／定位、深度点云及地面／障碍物分割。
 - `g1_rgbd_nav2.launch.py`：使用 `config/g1/g1_rgbd_nav2_params.yaml` 启动 Nav2 导航节点。
+- `fastlio_odom_converter_node` / `fastlio_odom.launch.py`：将 Fast LIO2 `/Odometry`
+  转换为平面 `/odom` 和 `odom -> base_footprint` TF。
 
 底层 driver、`control_runtime` 和 RL 策略模型由 native 工程提供；RTAB-Map、Nav2
 及 RealSense 驱动需另行安装。本包的 RGBD launch 不启动相机、里程计或 native 运控进程。
 完整 MuJoCo RGBD 仿真流程见
 [humanoid_mujoco/README_g1.md](../../simulation/humanoid_mujoco/README_g1.md)。
+
+## Fast LIO2 平面里程计转换
+
+
+```bash
+ros2 launch humanoid fastlio_odom.launch.py
+# 使用输入里程计时间戳；默认 now 使用发布时的节点时钟
+ros2 launch humanoid fastlio_odom.launch.py tf_stamp_source:=odometry
+```
+
+此 launch 只启动转换节点；Fast LIO2 和雷达驱动需单独启动并发布
+`/Odometry`（`nav_msgs/msg/Odometry`，SensorData QoS）。输出保留输入的
+x、y、yaw，z 固定为 `0.0`，roll/pitch 为零；不将首帧位姿归零。
+`/odom` 与 TF 始终使用相同时间戳，速度由相邻输入位姿及输入时间戳差分计算，
+线速度转换到 `base_footprint` 坐标系。
+
+首次采样、时间倒退、输入坐标系变化或采样间隔超过 `max_dt`（默认 `1.0` 秒）
+时速度置零，平面速度协方差对角线设为 `1e6`；相同时间戳的重复帧不再发布。
+其余参数可在 launch 的 `parameters` 字典中配置，或直接运行节点时通过
+`--ros-args -p input_topic:=/Odometry -p output_topic:=/odom` 等参数覆盖。
+
+转换假设输入世界坐标系可直接作为 `odom`，输入 body/IMU 与
+`base_footprint` 在平面内原点重合、方向一致；节点不补偿传感器安装外参。
+使用前需满足该假设，并确保其他里程计节点不同时发布 `/odom` 和
+`odom -> base_footprint`；只需话题时可通过节点参数 `publish_tf:=false` 关闭 TF。
 
 ## 快速开始：仅桥接 cmd_vel
 

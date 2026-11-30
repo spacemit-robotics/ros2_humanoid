@@ -147,8 +147,17 @@ ament_target_dependencies(tf_to_odom_node
   tf2_ros
 )
 
+add_executable(fastlio_odom_converter_node src/g1/fastlio_odom_converter_node.cpp)
+target_compile_features(fastlio_odom_converter_node PRIVATE cxx_std_17)
+ament_target_dependencies(fastlio_odom_converter_node
+  rclcpp
+  geometry_msgs
+  nav_msgs
+  tf2_ros
+)
+
 install(TARGETS g1_cmd_vel_bridge_node humanoid_nav_rl_bridge_node humanoid_cmd_vel_hmi_node
-  humanoid_head_tf_node g1_body_tf_node tf_to_odom_node
+  humanoid_head_tf_node g1_body_tf_node tf_to_odom_node fastlio_odom_converter_node
   DESTINATION lib/${PROJECT_NAME}
 )
 install(PROGRAMS
