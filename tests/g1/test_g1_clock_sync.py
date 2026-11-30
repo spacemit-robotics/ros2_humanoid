@@ -14,7 +14,7 @@ import zmq
 import unittest
 
 SPEC = importlib.util.spec_from_file_location(
-    "g1_clock_sync", Path(__file__).resolve().parents[1] / "scripts/g1_clock_sync.py")
+    "g1_clock_sync", Path(__file__).resolve().parents[2] / "scripts/g1/g1_clock_sync.py")
 clock = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(clock)
 

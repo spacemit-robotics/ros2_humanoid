@@ -51,9 +51,9 @@ endif()
 
 get_filename_component(HUMANOID_COMMON_LIB_DIR "${TRANSPORT_EXECUTOR_LIB}" DIRECTORY)
 
-add_executable(g1_cmd_vel_bridge_node src/g1_cmd_vel_bridge_node.cpp)
+add_executable(g1_cmd_vel_bridge_node src/g1/g1_cmd_vel_bridge_node.cpp)
 target_compile_features(g1_cmd_vel_bridge_node PRIVATE cxx_std_17)
-target_include_directories(g1_cmd_vel_bridge_node PRIVATE ${HUMANOID_COMMON_INCLUDE_DIR})
+target_include_directories(g1_cmd_vel_bridge_node PRIVATE src/common ${HUMANOID_COMMON_INCLUDE_DIR})
 ament_target_dependencies(g1_cmd_vel_bridge_node geometry_msgs rclcpp std_msgs)
 target_link_libraries(g1_cmd_vel_bridge_node
   ${OPERATOR_CLIENT_LIB} ${ROBOT_BASE_LIB} pthread)
@@ -62,7 +62,7 @@ set_target_properties(g1_cmd_vel_bridge_node PROPERTIES
   INSTALL_RPATH "${HUMANOID_COMMON_LIB_DIR}"
 )
 
-add_executable(humanoid_nav_rl_bridge_node src/humanoid_nav_rl_bridge_node.cpp)
+add_executable(humanoid_nav_rl_bridge_node src/common/humanoid_nav_rl_bridge_node.cpp)
 target_include_directories(humanoid_nav_rl_bridge_node PRIVATE ${HUMANOID_COMMON_INCLUDE_DIR})
 ament_target_dependencies(humanoid_nav_rl_bridge_node
   geometry_msgs
@@ -81,7 +81,7 @@ set_target_properties(humanoid_nav_rl_bridge_node PROPERTIES
 
 # ROS velocity and ZMQ compatibility client for the native operator service.
 add_executable(humanoid_cmd_vel_hmi_node
-  src/humanoid_cmd_vel_hmi_node.cpp
+  src/common/humanoid_cmd_vel_hmi_node.cpp
 )
 target_include_directories(humanoid_cmd_vel_hmi_node PRIVATE
   ${HUMANOID_COMMON_INCLUDE_DIR}
@@ -106,12 +106,12 @@ set_target_properties(humanoid_cmd_vel_hmi_node PROPERTIES
 set(HUMANOID_TRANSPORT_PACKET_DIR
   "${CMAKE_CURRENT_SOURCE_DIR}/../../../../application/native/humanoid_common/src/transport/transport_executor"
 )
-add_executable(humanoid_head_tf_node src/humanoid_head_tf_node.cpp)
+add_executable(humanoid_head_tf_node src/linglong/humanoid_head_tf_node.cpp)
 target_include_directories(humanoid_head_tf_node PRIVATE
   ${HUMANOID_COMMON_INCLUDE_DIR}
   ${HUMANOID_TRANSPORT_PACKET_DIR}
 )
-set_property(SOURCE src/humanoid_head_tf_node.cpp APPEND PROPERTY
+set_property(SOURCE src/linglong/humanoid_head_tf_node.cpp APPEND PROPERTY
   OBJECT_DEPENDS "${HUMANOID_TRANSPORT_PACKET_DIR}/transport_packet.h"
 )
 ament_target_dependencies(humanoid_head_tf_node
@@ -129,9 +129,9 @@ set_target_properties(humanoid_head_tf_node PROPERTIES
   INSTALL_RPATH "${HUMANOID_COMMON_LIB_DIR}"
 )
 
-add_executable(g1_body_tf_node src/g1_body_tf_node.cpp)
+add_executable(g1_body_tf_node src/g1/g1_body_tf_node.cpp)
 target_compile_features(g1_body_tf_node PRIVATE cxx_std_17)
-target_include_directories(g1_body_tf_node PRIVATE ${HUMANOID_COMMON_INCLUDE_DIR})
+target_include_directories(g1_body_tf_node PRIVATE src/common ${HUMANOID_COMMON_INCLUDE_DIR})
 ament_target_dependencies(g1_body_tf_node geometry_msgs rclcpp tf2 tf2_ros)
 target_link_libraries(g1_body_tf_node ${OPERATOR_CLIENT_LIB} pthread)
 set_target_properties(g1_body_tf_node PROPERTIES
@@ -139,7 +139,7 @@ set_target_properties(g1_body_tf_node PROPERTIES
   INSTALL_RPATH "${HUMANOID_COMMON_LIB_DIR}"
 )
 
-add_executable(tf_to_odom_node src/tf_to_odom_node.cpp)
+add_executable(tf_to_odom_node src/common/tf_to_odom_node.cpp)
 ament_target_dependencies(tf_to_odom_node
   nav_msgs
   rclcpp
@@ -152,32 +152,44 @@ install(TARGETS g1_cmd_vel_bridge_node humanoid_nav_rl_bridge_node humanoid_cmd_
   DESTINATION lib/${PROJECT_NAME}
 )
 install(PROGRAMS
-  scripts/asr_action_control.py
-  scripts/asr_action_control_websocket.py
+  scripts/linglong/asr_action_control.py
+  scripts/linglong/asr_action_control_websocket.py
   DESTINATION lib/${PROJECT_NAME}
 )
-install(FILES scripts/asr_backend.py
+install(FILES scripts/common/asr_backend.py
   DESTINATION lib/${PROJECT_NAME}
 )
-install(DIRECTORY assets
-  DESTINATION lib/${PROJECT_NAME}
+install(DIRECTORY assets/common/
+  DESTINATION lib/${PROJECT_NAME}/assets
 )
 
-install(DIRECTORY config launch
-  DESTINATION share/${PROJECT_NAME}
+# Keep the installed ROS resource paths stable across source reorganization.
+install(DIRECTORY config/g1/ config/linglong/
+  DESTINATION share/${PROJECT_NAME}/config
+)
+install(DIRECTORY launch/g1/ launch/linglong/
+  DESTINATION share/${PROJECT_NAME}/launch
   PATTERN "__pycache__" EXCLUDE
   PATTERN "*.pyc" EXCLUDE
 )
-install(FILES README_linglong.md README_g1.md
+install(FILES README.md README_linglong.md README_g1.md
   DESTINATION share/${PROJECT_NAME}
 )
-install(FILES scripts/README.md scripts/README_g1.md scripts/README_linglong.md scripts/ZMQ_ACTIONS.md
+install(FILES scripts/README.md
   DESTINATION share/${PROJECT_NAME}/scripts
+)
+foreach(group common g1 linglong)
+  install(FILES scripts/${group}/README.md
+    DESTINATION share/${PROJECT_NAME}/scripts/${group}
+  )
+endforeach()
+install(FILES scripts/linglong/ZMQ_ACTIONS.md
+  DESTINATION share/${PROJECT_NAME}/scripts/linglong
 )
 
 if(BUILD_TESTING)
   find_package(ament_cmake_pytest REQUIRED)
-  ament_add_pytest_test(g1_body_tf tests/test_g1_body_tf.py
+  ament_add_pytest_test(g1_body_tf tests/g1/test_g1_body_tf.py
     TIMEOUT 40
     ENV
       "G1_BODY_TF_EXECUTABLE=$<TARGET_FILE:g1_body_tf_node>"

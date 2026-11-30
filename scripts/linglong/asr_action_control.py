@@ -13,9 +13,16 @@ from pathlib import Path
 import queue
 import re
 import signal
+import sys
 import threading
 import time
 import unicodedata
+
+
+# Source scripts share the backend under common; ROS installs it beside us.
+COMMON_SCRIPTS = Path(__file__).resolve().parents[1] / "common"
+if COMMON_SCRIPTS.is_dir():
+    sys.path.insert(0, str(COMMON_SCRIPTS))
 
 
 # Keys must be registered in linglong.yaml: upper_body_actions.action_names.
@@ -131,6 +138,7 @@ def prompt_path(prompt):
     candidates = (
         script_dir / "assets" / filename,
         script_dir.parent / "assets" / filename,
+        script_dir.parents[1] / "assets" / "common" / filename,
     )
     return next((path for path in candidates if path.is_file()), candidates[0])
 

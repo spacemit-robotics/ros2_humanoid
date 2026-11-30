@@ -18,7 +18,7 @@ paths:
     runOnDemandCloseAfter: 1s
     runOnDemand: >-
       bash -o pipefail -c 'source /opt/ros/humble/setup.bash &&
-      /usr/bin/python3 -u middleware/ros2/control/humanoid/scripts/rgbd_web_preview.py |
+      /usr/bin/python3 -u middleware/ros2/control/humanoid/scripts/g1/rgbd_web_preview.py |
       ffmpeg -hide_banner -loglevel error -f rawvideo -pixel_format bgr24 -video_size 640x180
       -framerate 30 -i pipe:0 -an -vf pad=640:320:0:0,format=nv12 -c:v h264_stcodec
       -b:v 1500k -g 15 -bf 0 -bsf:v h264_metadata=crop_bottom=140

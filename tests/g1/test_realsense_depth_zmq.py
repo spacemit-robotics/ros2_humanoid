@@ -16,7 +16,7 @@ import unittest
 import numpy as np
 
 SPEC = importlib.util.spec_from_file_location(
-    "realsense_depth_zmq", Path(__file__).resolve().parents[1] / "scripts/realsense_depth_zmq.py")
+    "realsense_depth_zmq", Path(__file__).resolve().parents[2] / "scripts/g1/realsense_depth_zmq.py")
 bridge = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(bridge)
 

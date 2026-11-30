@@ -10,7 +10,7 @@ Group=bianbu
 SupplementaryGroups=video
 Environment=ROS_DOMAIN_ID=73
 WorkingDirectory=/home/bianbu/spacemit_robot
-ExecStart=/usr/local/bin/mediamtx /home/bianbu/spacemit_robot/middleware/ros2/control/humanoid/scripts/systemd/g1-camera-preview.yml
+ExecStart=/usr/local/bin/mediamtx /home/bianbu/spacemit_robot/middleware/ros2/control/humanoid/scripts/g1/systemd/g1-camera-preview.yml
 Restart=on-failure
 RestartSec=5
 Nice=10

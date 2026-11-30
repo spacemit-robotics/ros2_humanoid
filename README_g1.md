@@ -6,7 +6,7 @@
 IMU 姿态动态 TF、D435i 安装 TF，以及 RGBD 建图和导航启动配置。
 LingLong 的导航桥接、语音动作和头部 TF 说明见
 [README_linglong.md](README_linglong.md)。
-Hiking 深度、RealSense 桥接及时间同步脚本见 [G1 脚本说明](scripts/README_g1.md)。
+Hiking 深度、RealSense 桥接及时间同步脚本见 [G1 脚本说明](scripts/g1/README.md)。
 
 - `g1_cmd_vel_bridge_node`：通过公开的 `operator_client` 接口，在已有 RL 状态下
   申请控制权并转发速度，不切换机器人状态或策略。
@@ -15,7 +15,7 @@ Hiking 深度、RealSense 桥接及时间同步脚本见 [G1 脚本说明](scrip
 - `g1_body_tf_node` / `g1_body_tf.launch.py`：只读订阅远程 operator 反馈，按腰部
   关节反馈和 pelvis IMU 姿态发布动态 TF，相机安装外参为静态 TF。
 - `g1_rgbd_slam.launch.py`：启动 RTAB-Map 建图／定位、深度点云及地面／障碍物分割。
-- `g1_rgbd_nav2.launch.py`：使用 `config/g1_rgbd_nav2_params.yaml` 启动 Nav2 导航节点。
+- `g1_rgbd_nav2.launch.py`：使用 `config/g1/g1_rgbd_nav2_params.yaml` 启动 Nav2 导航节点。
 
 底层 driver、`control_runtime` 和 RL 策略模型由 native 工程提供；RTAB-Map、Nav2
 及 RealSense 驱动需另行安装。本包的 RGBD launch 不启动相机、里程计或 native 运控进程。
@@ -93,7 +93,7 @@ ros2 topic pub --rate 10 /cmd_vel geometry_msgs/msg/Twist \
 ros2 topic echo /g1_cmd_vel_bridge/status
 ```
 
-全部参数及默认值定义在 [`launch/g1_cmd_vel_bridge.launch.py`](launch/g1_cmd_vel_bridge.launch.py)，
+全部参数及默认值定义在 [`launch/g1/g1_cmd_vel_bridge.launch.py`](launch/g1/g1_cmd_vel_bridge.launch.py)，
 可通过同名 launch 参数覆盖：`cmd_vel_topic`、`min_angular_velocity`、`cmd_vel_timeout_s`、`control_release_timeout_s`、`publish_rate_hz`、
 `velocity_ttl_ms`、`socket_timeout_ms`、`connection_file`、`robot_config_path`，例如：
 
@@ -328,7 +328,7 @@ ros2 run tf2_ros tf2_echo camera_link camera_color_optical_frame
 必须使用对齐到彩色的深度图和对应内参；仅修改话题名不能完成图像对齐或时间同步。
 当前 launch 可通过 `imu_raw_topic` 和 `imu_filtered_topic` 修改 IMU 话题；
 图像话题名和同步方式需调整
-[`g1_rgbd_slam.launch.py`](launch/g1_rgbd_slam.launch.py) 中的 remappings 与 parameters。
+[`g1_rgbd_slam.launch.py`](launch/g1/g1_rgbd_slam.launch.py) 中的 remappings 与 parameters。
 
 默认 `use_imu:=true`，启动互补滤波器，将 `/camera/imu` 的原始加速度和角速度
 转换为 `/camera/imu_filtered` 上的姿态，再交给 RTAB-Map。滤波器不使用磁力计，
@@ -413,7 +413,7 @@ ros2 run nav2_map_server map_saver_cli -f "$HOME/g1_map" \
 仿真发布 `/clock`。Nav2 launch 会用该参数覆盖 YAML 中的 `use_sim_time`。
 完整仿真也可直接按 `humanoid_mujoco` 的 README 启动，避免重复启动同一组节点。
 
-导航参数集中在 [`config/g1_rgbd_nav2_params.yaml`](config/g1_rgbd_nav2_params.yaml)。
+导航参数集中在 [`config/g1/g1_rgbd_nav2_params.yaml`](config/g1/g1_rgbd_nav2_params.yaml)。
 当前使用 NavFn 全局规划、Regulated Pure Pursuit 路径跟踪、点云 voxel costmap 和
 速度平滑；限速参考 native `humanoid_unitree_g1/config/g1.yaml` 中三种常规运控
 （`stand`、`walk_mjlab`、`walk_rlgym`）的共同范围：纵向 `[-0.4, 0.7] m/s`、

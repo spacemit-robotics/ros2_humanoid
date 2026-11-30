@@ -1,9 +1,9 @@
 # LingLong 语音动作脚本
 
-[通用脚本与 ASR 环境](README.md) · [G1 感知脚本](README_g1.md) · [LingLong ROS2 主文档](../README_linglong.md)
+[通用脚本与 ASR 环境](../common/README.md) · [G1 感知脚本](../g1/README.md) · [LingLong ROS2 主文档](../../README_linglong.md)
 
 本文说明 `asr_action_control.py` 的 ZMQ 动作控制，以及 `asr_action_control_websocket.py` 的 HMI 直连流程。
-录音依赖、设备选择、SenseVoice／Qwen3-ASR 配置见[通用 README](README.md#共享-asr-后端与参数)。
+录音依赖、设备选择、SenseVoice／Qwen3-ASR 配置见[通用 README](../common/README.md#共享-asr-后端与参数)。
 
 先在 `spacemit_robot` 根目录加载环境，再进入本包目录运行下面的 Python 命令：
 
@@ -25,8 +25,8 @@ cd middleware/ros2/control/humanoid
 可先不接麦克风测试识别映射：
 
 ```bash
-python scripts/asr_action_control.py --text '请挥挥手' --dry-run
-python scripts/asr_action_control.py --text '左手比心' --dry-run
+python scripts/linglong/asr_action_control.py --text '请挥挥手' --dry-run
+python scripts/linglong/asr_action_control.py --text '左手比心' --dry-run
 ```
 
 静态实机启动与无麦克风真实动作请求示例：
@@ -40,13 +40,13 @@ ros2 run humanoid humanoid_cmd_vel_hmi_node \
   "$SDK_ROOT/application/native/humanoid_linglong/config/linglong_static.yaml"
 
 # 终端 3：先发送 {"op":"stand"} 并等待 TRAJECTORY 就绪，再发送文本动作
-python scripts/asr_action_control.py --text '左手比心' --no-audio-prompts
+python scripts/linglong/asr_action_control.py --text '左手比心' --no-audio-prompts
 ```
 
 实时监听并通过 ZMQ 请求动作：
 
 ```bash
-python scripts/asr_action_control.py -d 0 -r 48000 \
+python scripts/linglong/asr_action_control.py -d 0 -r 48000 \
   --zmq-endpoint tcp://127.0.0.1:5565
 ```
 
@@ -76,7 +76,7 @@ Web 页面可以保持打开，但运行脚本前必须先在页面中释放控�
 无麦克风执行一次动作：
 
 ```bash
-python scripts/asr_action_control_websocket.py \
+python scripts/linglong/asr_action_control_websocket.py \
   --text '左手比心' \
   --no-audio-prompts
 ```
@@ -84,13 +84,13 @@ python scripts/asr_action_control_websocket.py \
 实时语音控制：
 
 ```bash
-python scripts/asr_action_control_websocket.py -d 0 -r 48000
+python scripts/linglong/asr_action_control_websocket.py -d 0 -r 48000
 ```
 
 只测试识别映射，不连接 WebSocket、不申请控制权：
 
 ```bash
-python scripts/asr_action_control_websocket.py \
+python scripts/linglong/asr_action_control_websocket.py \
   --text '左手比心' \
   --dry-run \
   --no-audio-prompts
