@@ -18,43 +18,28 @@ sudo usermod -aG dialout $USER
 ```
 
 ```bash
-pip install cuvslam --break-system-packages
+sudo apt install python3-zmq python3-serial python3-transforms3d \
+libspdlog-dev libconsole-bridge-dev liborocos-kdl-dev nlohmann-json3-dev liblgpio-dev \
+liblttng-ust-dev libgpiod-dev ros-humble-camera-info-manager ros-humble-slam-toolbox \
+ros-humble-cartographer ros-humble-cartographer-ros ros-humble-nav2* 'ros-humble-rtabmap*' \
+ros-humble-aruco-markers-msgs ros-humble-realsense2-camera ros-dev-tools ros-humble-desktop \
+udev git cmake ninja-build build-essential patchelf libboost-serialization-dev libssl-dev libsuitesparse-dev \
+libglew-dev libepoxy-dev libjpeg-dev libpng-dev libtiff-dev wget \
+libeigen3-dev opencv-spacemit=4.14.0-2bb4
 ```
 
 ### 大脑板子-配置3d雷达
 
 ```bash
-git clone https://github.com/Livox-SDK/Livox-SDK2.git
-cd ./Livox-SDK2/
-mkdir build
-cd build
-cmake .. -DCMAKE_POLICY_VERSION_MINIMUM=3.5 && make -j
-sudo make install
-sudo ldconfig
-```
-
-编译 ros2 包
-
-```bash
-mkdir ~/fast_lio_ws && cd ~/fast_lio_ws
-
-git clone https://github.com/chenzhaoqiJM/livox_ros_driver2.git
-
-git clone https://github.com/chenzhaoqiJM/FAST_LIO.git
-
-cd FAST_LIO && git checkout ROS2 && git submodule update --init --recursive && cd ..
-
-source /opt/ros/humble/setup.bash
-
-colcon build
+cd /tmp && wget https://archive.spacemit.com/ros2/prebuilt_libs/bianbu26/opt/fastlio2/fastlio2_ros2-bianbu4-riscv64-20261207.tar.gz
+sudo tar -xzf fastlio2_ros2-bianbu4-riscv64-20261207.tar.gz -C /opt
 ```
 
 ### PC
 
 ```bash
-cd ~
-git clone https://gitee.com/chen_zhao_qi/g1_docs.git
-cd g1_docs
+mkdir ~/visual_ws && cd ~/visual_ws
+git clone https://github.com/spacemit-robotics/ros2_visualization.git
 source /opt/ros/humble/setup.sh
 colcon build --cmake-args -DCMAKE_BUILD_TYPE=Release
 ```
@@ -115,10 +100,11 @@ ros2 launch realsense2_camera rs_launch.py camera_namespace:=/ \
 启动激光雷达
 
 ```bash
-source ~/fast_lio_ws/install/setup.bash
+source /opt/fastlio2_ros2/setup.bash
+
 ros2 run livox_ros_driver2 livox_ros_driver2_node --ros-args \
   -r __node:=g1_mid360_driver \
-  -p user_config_path:=/home/bianbu/fast_lio_ws/g1_mid360/MID360_g1_multicast.json \
+  -p user_config_path:=$HOME/spacemit_robot/middleware/ros2/control/humanoid/config/g1/MID360_g1_multicast.json \
   -p xfer_format:=1 \
   -p multi_topic:=0 \
   -p data_src:=0 \
@@ -130,9 +116,9 @@ ros2 run livox_ros_driver2 livox_ros_driver2_node --ros-args \
 启动 fastlio2
 
 ```bash
-source ~/fast_lio_ws/install/setup.bash
+source /opt/fastlio2_ros2/setup.bash
 
-ros2 run fast_lio fastlio_mapping --ros-args   --params-file /home/bianbu/fast_lio_ws/install/fast_lio/share/fast_lio/config/mid360.yaml   -p pcd_save.pcd_save_en:=false
+ros2 run fast_lio fastlio_mapping --ros-args   --params-file /opt/fastlio2_ros2/install/share/fast_lio/config/mid360.yaml -p pcd_save.pcd_save_en:=false
 ```
 
 转平面里程计
@@ -154,7 +140,7 @@ ros2 launch humanoid g1_rgbd_slam.launch.py
 PC 可视化
 
 ```bash
-source ~/g1_docs/install/setup.sh
+source ~/visual_ws/install/setup.sh
 ros2 launch visualization display_g1_rgbd_2d.launch.py
 ```
 
@@ -179,6 +165,6 @@ ros2 launch humanoid g1_rgbd_nav2.launch.py
 PC可视化
 
 ```bash
-source ~/g1_docs/install/setup.sh
+source ~/visual_ws/install/setup.sh
 ros2 launch visualization display_navigation.launch.py
 ```
