@@ -29,25 +29,42 @@ Hiking 深度、RealSense 桥接及时间同步脚本见 [G1 脚本说明](scrip
 
 ```bash
 ros2 launch humanoid fastlio_odom.launch.py
-# 使用输入里程计时间戳；默认 now 使用发布时的节点时钟
-ros2 launch humanoid fastlio_odom.launch.py tf_stamp_source:=odometry
+# 回放时与其他节点共用 /clock，默认保留输入里程计的测量时间戳
+ros2 launch humanoid fastlio_odom.launch.py use_sim_time:=true
+# 仅当上游已输出前/左/上（FLU）坐标时关闭坐标转换
+ros2 launch humanoid fastlio_odom.launch.py flip_yz:=false
 ```
 
 此 launch 只启动转换节点；Fast LIO2 和雷达驱动需单独启动并发布
-`/Odometry`（`nav_msgs/msg/Odometry`，SensorData QoS）。输出保留输入的
-x、y、yaw，z 固定为 `0.0`，roll/pitch 为零；不将首帧位姿归零。
+`/Odometry`（`nav_msgs/msg/Odometry`，SensorData QoS）。默认按当前 G1 LIO
+安装坐标，将世界和机体坐标轴从前/右/下（FRD）转换为 ROS 前/左/上（FLU）：
+`p_out = S * p_in`、`R_out = S * R_in * S^T`，其中 `S = diag(1, -1, -1)`。
+然后投影到平面，得到 `x_out = x_in`、`y_out = -y_in`、`yaw_out = -yaw_in`
+（角度按周期等价），z 固定为 `0.0`，roll/pitch 为零；不将首帧位姿归零。
+位姿协方差的 x/y/yaw 子矩阵同步转换，包括交叉项的符号。
+`flip_yz:=false` 保留输入 x、y、yaw，适用于上游已完成坐标转换的情况。
 `/odom` 与 TF 始终使用相同时间戳，速度由相邻输入位姿及输入时间戳差分计算，
-线速度转换到 `base_footprint` 坐标系。
+线速度转换到修正后的 `base_footprint` 坐标系。节点和 launch 的默认参数一致：
+`flip_yz=true`、`tf_stamp_source=odometry`；显式设置 `tf_stamp_source:=now`
+才改用发布时的节点时钟，正常建图和回放建议保留测量时间戳。
 
 首次采样、时间倒退、输入坐标系变化或采样间隔超过 `max_dt`（默认 `1.0` 秒）
 时速度置零，平面速度协方差对角线设为 `1e6`；相同时间戳的重复帧不再发布。
 其余参数可在 launch 的 `parameters` 字典中配置，或直接运行节点时通过
 `--ros-args -p input_topic:=/Odometry -p output_topic:=/odom` 等参数覆盖。
 
-转换假设输入世界坐标系可直接作为 `odom`，输入 body/IMU 与
-`base_footprint` 在平面内原点重合、方向一致；节点不补偿传感器安装外参。
+转换假设完成上述坐标变换后，世界坐标系可作为 `odom`，body/IMU 与
+`base_footprint` 在平面内原点重合、方向一致；节点不补偿安装平移或其他旋转外参。
 使用前需满足该假设，并确保其他里程计节点不同时发布 `/odom` 和
 `odom -> base_footprint`；只需话题时可通过节点参数 `publish_tf:=false` 关闭 TF。
+
+回放含旧 `/odom`、`/tf` 的数据包时，屏蔽包里的旧结果，由本节点重新生成；
+保留 `/tf_static` 中的机体和相机外参：
+
+```bash
+ros2 bag play /path/to/rgbd_lio_odom_data_u1 --clock \
+  --remap /odom:=/odom_recorded /tf:=/tf_recorded
+```
 
 ## 快速开始：仅桥接 cmd_vel
 

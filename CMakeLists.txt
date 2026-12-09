@@ -198,6 +198,10 @@ install(FILES scripts/linglong/ZMQ_ACTIONS.md
 
 if(BUILD_TESTING)
   find_package(ament_cmake_pytest REQUIRED)
+  ament_add_pytest_test(fastlio_odom_converter tests/g1/test_fastlio_odom_converter.py
+    TIMEOUT 40
+    ENV "FASTLIO_ODOM_EXECUTABLE=$<TARGET_FILE:fastlio_odom_converter_node>"
+  )
   ament_add_pytest_test(g1_body_tf tests/g1/test_g1_body_tf.py
     TIMEOUT 40
     ENV
