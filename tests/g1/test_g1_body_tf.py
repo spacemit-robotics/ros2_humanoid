@@ -115,6 +115,7 @@ class OperatorServer:
         self.lock = threading.Lock()
         self.ready = threading.Event()
         self.advance = True
+        self.receipt_offset_s = -.05
         self.operations = []
         self.subscriptions = 0
         self.clients = set()
@@ -143,7 +144,7 @@ class OperatorServer:
                     self.sample['sequence'] += 1
                 # Keep the device clock constant and offset driver receipt time:
                 # the TF node must stamp with its own local ROS clock.
-                self.sample['received_at_unix_s'] = time.time() - .05
+                self.sample['received_at_unix_s'] = time.time() + self.receipt_offset_s
                 sample = copy.deepcopy(self.sample)
             await socket.send_json(dict(v=1, event='robot_feedback', data=sample))
             await asyncio.sleep(.02)
@@ -260,8 +261,31 @@ def test_remote_geometry_local_stamp_and_reconnect(remote_runtime):
     rt.spin(.25)
     assert len(rt.messages) > count + 1
 
-    # The service can be reachable while reporting stale or incomplete feedback.
-    for invalid in [dict(fresh=False), dict(available=False), dict(age_ms=1000),
+    # Trust advancing samples even if SDK freshness/age rejects their clocks.
+    with server.lock:
+        server.receipt_offset_s = 5.0
+    server.update(fresh=False, age_ms=1000)
+    rt.spin(.25)
+    count = len(rt.messages)
+    rt.spin(.25)
+    assert len(rt.messages) > count
+    # The local timeout still detects a stalled sequence despite continuing events.
+    server.update(advance=False)
+    rt.spin(.25)
+    count = len(rt.messages)
+    rt.spin(.25)
+    assert len(rt.messages) == count
+    rt.log.flush()
+    rt.log.seek(0)
+    assert 'Waiting for new valid remote G1 feedback' in rt.log.read()
+    with server.lock:
+        server.receipt_offset_s = -.05
+    server.update(advance=True, fresh=True, age_ms=50)
+    rt.spin(.25)
+    assert len(rt.messages) > count
+
+    # Unavailable or incomplete feedback still cannot produce valid transforms.
+    for invalid in [dict(available=False),
                     dict(joint_positions=[]), dict(joint_names=['duplicate']*4)]:
         with server.lock:
             original = copy.deepcopy(server.sample)

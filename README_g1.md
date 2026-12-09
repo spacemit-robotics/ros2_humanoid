@@ -203,10 +203,12 @@ ros2 run humanoid g1_body_tf_node --ros-args \
 文件中的 `endpoint` 仍须指向小脑服务。
 
 TF 使用大脑处理这帧反馈时的本机 ROS 系统时间（`use_sim_time=false`），不将设备
-运行时间或小脑接收时间转换为 TF 时间戳。两板系统时钟已同步的部署不需要额外时钟映射。
-只处理 `available`、`fresh` 均为真、反馈年龄不超过 `state_timeout_s` 的新样本；
-按 `stream_id` / `sequence` 去重，断线后自动重连并重新订阅。过期、缺少必需关节
-或 IMU 的反馈不会产生新的动态 TF；关闭 footprint TF 时只需要腰部关节反馈。
+运行时间或小脑接收时间转换为 TF 时间戳。节点信任服务持续提供的有效数据，
+不使用 SDK 的 `fresh` / `age_ms` 筛选反馈，避免两板系统时钟偏差导致动态 TF 停发。
+只处理 `available` 为真且 `stream_id` / `sequence` 推进的新样本；断线后自动重连并
+重新订阅。本机单调时钟超过 `state_timeout_s` 未处理到新的有效样本时告警；
+重复、序号倒退、缺少必需关节或 IMU 的反馈不会产生新的动态 TF。
+关闭 footprint TF 时只需要腰部关节反馈。
 
 反馈采样率由小脑 `hmi.status_hz` 控制，当前 G1 配置默认 `20 Hz`。
 `publish_rate_hz` 是大脑读取最新样本的频率上限，不会重复给旧反馈刷新时间戳；

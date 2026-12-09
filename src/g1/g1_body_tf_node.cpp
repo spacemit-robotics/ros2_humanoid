@@ -168,8 +168,9 @@ private:
         }
         const auto feedback = client_.LatestRobotFeedback();
         std::array<std::size_t, 3> indices{};
-        if (!feedback.available || !feedback.fresh || feedback.stream_id == 0 || feedback.sequence == 0 ||
-            !std::isfinite(feedback.age_ms) || feedback.age_ms < 0 || feedback.age_ms > state_timeout_ * 1000 ||
+        // Trust the service's advancing samples. SDK fresh/age_ms depend on
+        // cross-board wall clocks; detect stalled feedback locally instead.
+        if (!feedback.available || feedback.stream_id == 0 || feedback.sequence == 0 ||
             (have_feedback_ && feedback.stream_id == feedback_stream_ && feedback.sequence <= feedback_sequence_) ||
             feedback.joint_positions.size() != feedback.joint_names.size() ||
             !FindWaist(feedback.joint_names, &indices) || (publish_footprint_ && !feedback.has_base_imu))
@@ -191,7 +192,7 @@ private:
         if (std::chrono::duration<double>(std::chrono::steady_clock::now() - last_progress_).count() >
             state_timeout_)
             RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
-                "Waiting for fresh remote G1 feedback; dynamic TF is paused");
+                "Waiting for new valid remote G1 feedback; dynamic TF is paused");
     }
 
     bool Publish(const std::array<double, 3>& waist, const std::array<double, 4>& orientation)
