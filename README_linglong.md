@@ -103,7 +103,7 @@ Nav2 /cmd_vel
 `/cmd_vel`，通过安装的 `liboperator_client.so` 申请并续租控制权，再由
 `operator_service` 完成状态校验、速度限幅和 transport 转发。终端操作界面已独立为
 `hmi_tui`；需要时可另开终端运行 `run_hmi_tui_linglong.sh`，但同一时刻只能有一个
-客户端持有控制权。
+客户端持有控制权。没有控制权时只能查询状态，节点退出只释放自己的控制权。
 
 通过 ZMQ `walk`、`stand`／`stop` 显式选择行走或站立模式；全身配置中的
 `stand` 选择 `stand_mjlab/RL`，静态配置中的 `stand` 进入 `TRAJECTORY`；
