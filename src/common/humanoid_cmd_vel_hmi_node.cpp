@@ -155,8 +155,8 @@ public:
 
     ~HumanoidCmdVelClient() override
     {
-        if (client_.Connected()) {
-            (void)client_.Stop();
+        if (client_.Connected() && client_.LatestStatus().owns_control) {
+            (void)client_.ReleaseControl();
         }
     }
 
@@ -305,6 +305,9 @@ private:
                 {"fault", status.fault.latched},
                 {"owns_control", status.owns_control}};
         }
+        if (!status.online || !status.owns_control) {
+            return {{"ok", false}, {"error", "operator control required"}};
+        }
         if (operation == "walk" || operation == "stand" ||
             operation == "stop")
         {
@@ -321,9 +324,7 @@ private:
                 {"desired_mode", desired_trajectory_ ? "TRAJECTORY" : "RL"}};
         }
         if (operation == "velocity" || operation == "forward") {
-            if (!status.online || !status.owns_control || status.state != "RL" ||
-                status.policy != walk_policy_)
-            {
+            if (status.state != "RL" || status.policy != walk_policy_) {
                 return {{"ok", false},
                     {"error", "walking policy/RL is not ready"}};
             }

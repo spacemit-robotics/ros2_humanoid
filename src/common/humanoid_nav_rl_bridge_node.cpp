@@ -110,7 +110,7 @@ public:
 
     ~HumanoidNavRlBridge() override
     {
-        if (!client_.Connected()) {
+        if (!client_.Connected() || !client_.LatestStatus().owns_control) {
             return;
         }
         (void)client_.SetVelocity({}, velocity_ttl_ms_);

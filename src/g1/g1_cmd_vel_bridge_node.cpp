@@ -105,7 +105,6 @@ private:
             if (Ready(status) && status.owns_control) {
                 (void)client_.SetVelocity({}, velocity_ttl_ms_);
             }
-            // Release only this client's lease; never use Stop(), which affects other clients.
             (void)client_.ReleaseControl();
         }
         lease_acquired_ = false;
