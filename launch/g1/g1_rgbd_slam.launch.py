@@ -40,7 +40,7 @@ def generate_launch_description():
         'Grid/FromDepth': 'true',
         'Grid/RayTracing': 'true',
         'Grid/3D': 'false',
-        'Grid/RangeMax': '6.0',
+        'Grid/RangeMax': '3.0',
         'Grid/NormalsSegmentation': 'false',
         'Grid/MinGroundHeight': '-0.20',
         'Grid/MaxGroundHeight': '0.12',
@@ -192,7 +192,7 @@ def generate_launch_description():
             parameters=[{
                 'use_sim_time': sim_time,
                 'decimation': 2,
-                'max_depth': 6.0,
+                'max_depth': 3.0,
                 'voxel_size': 0.04,
             }],
             remappings=[
