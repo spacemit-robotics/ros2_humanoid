@@ -14,7 +14,7 @@
 - `asr_backend.py`：两个动作控制脚本共用的 SenseVoice／Qwen3-ASR 后端。
 
 G1 深度脚本的依赖见其机型文档。以下为语音功能的环境；除特别说明外，命令在
-`middleware/ros2/control/humanoid` 包目录执行。
+`application/ros2/humanoid` 包目录执行。
 
 ## 语音环境与音频设备
 
@@ -72,7 +72,7 @@ Qwen3-ASR-0.6B-encoder-backend.dynq.onnx
 Qwen3-ASR-0.6B-encoder-frontend.dynq.onnx
 ```
 
-回到 `middleware/ros2/control/humanoid` 包目录后，使用本机 Qwen3-ASR：
+回到 `application/ros2/humanoid` 包目录后，使用本机 Qwen3-ASR：
 
 ```bash
 python scripts/linglong/asr_action_control.py \

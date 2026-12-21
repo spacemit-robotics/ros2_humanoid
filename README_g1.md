@@ -22,7 +22,7 @@ Hiking 深度、RealSense 桥接及时间同步脚本见 [G1 脚本说明](scrip
 底层 driver、`control_runtime` 和 RL 策略模型由 native 工程提供；RTAB-Map、Nav2
 及 RealSense 驱动需另行安装。本包的 RGBD launch 不启动相机、里程计或 native 运控进程。
 完整 MuJoCo RGBD 仿真流程见
-[humanoid_mujoco/README_g1.md](../../simulation/humanoid_mujoco/README_g1.md)。
+[humanoid_mujoco/README_g1.md](../../../middleware/ros2/simulation/humanoid_mujoco/README_g1.md)。
 
 ## Fast LIO2 平面里程计转换
 
@@ -72,7 +72,7 @@ ros2 bag play /path/to/rgbd_lio_odom_data_u1 --clock \
 
 准备 ROS2 Humble，并先构建 `application/native/humanoid_common`，确保
 `robot_base`、`transport_executor` 和 `operator_client` 已安装到 `output/staging`。
-G1 target 需要启用 `middleware/ros2/control/humanoid`，编译并加载环境：
+G1 target 需要启用 `application/ros2/humanoid`，编译并加载环境：
 
 ```bash
 source build/envsetup.sh

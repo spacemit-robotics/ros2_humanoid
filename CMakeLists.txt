@@ -16,29 +16,31 @@ find_path(ZMQ_INCLUDE_DIR zmq.h REQUIRED)
 find_library(ZMQ_LIBRARY zmq REQUIRED)
 find_path(NLOHMANN_JSON_INCLUDE_DIR nlohmann/json.hpp REQUIRED)
 
+get_filename_component(HUMANOID_SDK_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../.." ABSOLUTE)
+
 find_path(HUMANOID_COMMON_INCLUDE_DIR
   NAMES robot_base.h transport_executor.h
   HINTS
     "$ENV{SDK_ROOT}/output/staging"
-    "${CMAKE_CURRENT_SOURCE_DIR}/../../../../output/staging"
+    "${HUMANOID_SDK_ROOT}/output/staging"
   PATH_SUFFIXES include
 )
 find_library(ROBOT_BASE_LIB robot_base
   HINTS
     "$ENV{SDK_ROOT}/output/staging"
-    "${CMAKE_CURRENT_SOURCE_DIR}/../../../../output/staging"
+    "${HUMANOID_SDK_ROOT}/output/staging"
   PATH_SUFFIXES lib
 )
 find_library(TRANSPORT_EXECUTOR_LIB transport_executor
   HINTS
     "$ENV{SDK_ROOT}/output/staging"
-    "${CMAKE_CURRENT_SOURCE_DIR}/../../../../output/staging"
+    "${HUMANOID_SDK_ROOT}/output/staging"
   PATH_SUFFIXES lib
 )
 find_library(OPERATOR_CLIENT_LIB operator_client
   HINTS
     "$ENV{SDK_ROOT}/output/staging"
-    "${CMAKE_CURRENT_SOURCE_DIR}/../../../../output/staging"
+    "${HUMANOID_SDK_ROOT}/output/staging"
   PATH_SUFFIXES lib
 )
 
@@ -104,7 +106,7 @@ set_target_properties(humanoid_cmd_vel_hmi_node PROPERTIES
 )
 
 set(HUMANOID_TRANSPORT_PACKET_DIR
-  "${CMAKE_CURRENT_SOURCE_DIR}/../../../../application/native/humanoid_common/src/transport/transport_executor"
+  "${HUMANOID_SDK_ROOT}/application/native/humanoid_common/src/transport/transport_executor"
 )
 add_executable(humanoid_head_tf_node src/linglong/humanoid_head_tf_node.cpp)
 target_include_directories(humanoid_head_tf_node PRIVATE
@@ -206,7 +208,7 @@ if(BUILD_TESTING)
     TIMEOUT 40
     ENV
       "G1_BODY_TF_EXECUTABLE=$<TARGET_FILE:g1_body_tf_node>"
-      "G1_TF_MODEL=${CMAKE_CURRENT_SOURCE_DIR}/../../../../application/native/humanoid_unitree_g1/resources/urdf/g1_29dof_rev_1_0.urdf"
+      "G1_TF_MODEL=${HUMANOID_SDK_ROOT}/application/native/humanoid_unitree_g1/resources/urdf/g1_29dof_rev_1_0.urdf"
   )
   find_package(ament_lint_auto REQUIRED)
   set(ament_cmake_copyright_FOUND TRUE)

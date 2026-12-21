@@ -9,7 +9,7 @@
 
 ```bash
 source build/envsetup.sh
-cd middleware/ros2/control/humanoid
+cd application/ros2/humanoid
 ```
 
 ## ZMQ 动作控制

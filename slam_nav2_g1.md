@@ -104,7 +104,7 @@ source /opt/fastlio2_ros2/setup.bash
 
 ros2 run livox_ros_driver2 livox_ros_driver2_node --ros-args \
   -r __node:=g1_mid360_driver \
-  -p user_config_path:=$HOME/spacemit_robot/middleware/ros2/control/humanoid/config/g1/MID360_g1_multicast.json \
+  -p user_config_path:=$HOME/spacemit_robot/application/ros2/humanoid/config/g1/MID360_g1_multicast.json \
   -p xfer_format:=1 \
   -p multi_topic:=0 \
   -p data_src:=0 \

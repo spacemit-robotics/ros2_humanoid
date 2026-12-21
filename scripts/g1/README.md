@@ -12,7 +12,7 @@
 output/staging/bin/run_g1.sh --sim --stairs
 
 # 终端 2：查看深度，无需 ROS 环境
-python3 middleware/ros2/control/humanoid/scripts/g1/view_hiking_depth.py
+python3 application/ros2/humanoid/scripts/g1/view_hiking_depth.py
 ```
 
 查看器需要图形桌面及 `python3-zmq python3-numpy python3-opencv`。
@@ -41,7 +41,7 @@ ros2 launch realsense2_camera rs_launch.py camera_namespace:=/ \
 # 大脑终端 2：正式深度桥接，自动启动时间同步线程
 source /opt/ros/humble/setup.bash
 cd /home/bianbu/spacemit_robot
-python3 middleware/ros2/control/humanoid/scripts/g1/realsense_depth_zmq.py \
+python3 application/ros2/humanoid/scripts/g1/realsense_depth_zmq.py \
   --mode control --clock-endpoint tcp://192.168.60.153:5561
 ```
 
@@ -64,7 +64,7 @@ python3 middleware/ros2/control/humanoid/scripts/g1/realsense_depth_zmq.py \
 在有图形桌面的 PC 上运行：
 
 ```bash
-python3 middleware/ros2/control/humanoid/scripts/g1/view_hiking_depth.py \
+python3 application/ros2/humanoid/scripts/g1/view_hiking_depth.py \
   --endpoint tcp://10.0.91.145:5560
 ```
 
@@ -83,10 +83,10 @@ Wi-Fi 地址不可直达时，可建立 `ssh -N -L 15560:192.168.60.1:5560 bianb
 ```bash
 # 远端相机主机：启动独立发布端
 source /opt/ros/humble/setup.bash
-python3 middleware/ros2/control/humanoid/scripts/g1/view_remote_rgbd.py --publish
+python3 application/ros2/humanoid/scripts/g1/view_remote_rgbd.py --publish
 
 # 本机图形桌面：直接连接 ZeroMQ，无需本机 ROS 环境
-python3 middleware/ros2/control/humanoid/scripts/g1/view_remote_rgbd.py
+python3 application/ros2/humanoid/scripts/g1/view_remote_rgbd.py
 ```
 
 发布端在 `ROS_DOMAIN_ID=73` 订阅 `/camera/color/image_raw` 和
@@ -105,21 +105,21 @@ python3 middleware/ros2/control/humanoid/scripts/g1/view_remote_rgbd.py
 
 ```bash
 # 远端：保留完整视野，缩放到每侧 640×360
-python3 middleware/ros2/control/humanoid/scripts/g1/view_remote_rgbd.py --publish --mode resize
+python3 application/ros2/humanoid/scripts/g1/view_remote_rgbd.py --publish --mode resize
 
 # 远端：降低 JPEG 质量以节约带宽，保持分辨率和 10 Hz
-python3 middleware/ros2/control/humanoid/scripts/g1/view_remote_rgbd.py --publish --quality 60
+python3 application/ros2/humanoid/scripts/g1/view_remote_rgbd.py --publish --quality 60
 
 # 远端：更改域、端口、色标或传输帧率
-python3 middleware/ros2/control/humanoid/scripts/g1/view_remote_rgbd.py \
+python3 application/ros2/humanoid/scripts/g1/view_remote_rgbd.py \
   --publish --domain 73 --port 5562 --max-depth 3 --fps 10
 
 # 本机：指定发布端地址与端口
-python3 middleware/ros2/control/humanoid/scripts/g1/view_remote_rgbd.py \
+python3 application/ros2/humanoid/scripts/g1/view_remote_rgbd.py \
   --host 10.0.91.110 --port 5562
 
 # 本机：无窗口接收 10 秒，并保存最后一帧
-python3 middleware/ros2/control/humanoid/scripts/g1/view_remote_rgbd.py \
+python3 application/ros2/humanoid/scripts/g1/view_remote_rgbd.py \
   --headless --duration 10 --save-frame /tmp/g1_rgbd_preview.jpg
 ```
 
@@ -149,7 +149,7 @@ MediaMTX 仅在运控板请求视频时拉起采集和硬编码进程。彩色�
 ```bash
 cd /home/bianbu/spacemit_robot
 sudo cmake -DCMAKE_INSTALL_PREFIX=/usr/local -P application/native/humanoid_unitree_g1/cmake/InstallMediaMTX.cmake
-sudo install -m 644 middleware/ros2/control/humanoid/scripts/g1/systemd/g1-*.service /etc/systemd/system/
+sudo install -m 644 application/ros2/humanoid/scripts/g1/systemd/g1-*.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now g1-realsense.service g1-hiking-depth.service
 ```
