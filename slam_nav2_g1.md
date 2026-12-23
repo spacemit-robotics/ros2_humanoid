@@ -48,9 +48,12 @@ colcon build --cmake-args -DCMAKE_BUILD_TYPE=Release
 
 ### 速度控制节点
 
+按 [G1 速度桥说明](README_g1.md#快速开始仅桥接-cmd_vel) 单独准备包含 `endpoint` 与 `navigation_token` 的文件。
+下方的 20 秒宽限期仅在语音离线且速度断流时生效。显式发零会交权。人工暂停速度后，先取消旧目标再恢复导航。
+
 ```bash
 source ~/spacemit_robot/output/staging/setup.bash
-ros2 launch humanoid g1_cmd_vel_bridge.launch.py connection_file:=$HOME/g1_control_connection.json control_release_timeout_s:=20
+ros2 launch humanoid g1_cmd_vel_bridge.launch.py connection_file:=$HOME/g1_navigation_connection.json control_release_timeout_s:=20
 ```
 
 ### 键盘控制
