@@ -43,7 +43,7 @@ def generate_launch_description():
         'Grid/RangeMax': '3.0',
         'Grid/NormalsSegmentation': 'false',
         'Grid/MinGroundHeight': '-0.20',
-        'Grid/MaxGroundHeight': '0.12',
+        'Grid/MaxGroundHeight': '0.30',
         'Grid/MaxObstacleHeight': '2.0',
         'Grid/CellSize': '0.05',
 
@@ -212,7 +212,7 @@ def generate_launch_description():
                 'wait_for_transform': 0.5,
                 'Grid/NormalsSegmentation': 'false',
                 'Grid/MinGroundHeight': '-0.20',
-                'Grid/MaxGroundHeight': '0.12',
+                'Grid/MaxGroundHeight': '0.30',
                 'Grid/MaxObstacleHeight': '2.0',
                 'Grid/ClusterRadius': '0.10',
                 'Grid/MinClusterSize': '10',
