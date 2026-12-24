@@ -113,7 +113,9 @@ ros2 topic pub --rate 10 /cmd_vel geometry_msgs/msg/Twist \
   桥接不检查固定策略名称。
 - 只有新的非零速度可以申请控制权。其他客户端持权、语音已授权或导航暂停时丢弃输入。
   语音仅对话时允许导航。速度桥持权时不允许授予语音动作权限。从 TUI 交接时先按 `U`。
-- 显式零速度会让桥接交权，持续发零不会申请或续租。断流时默认 0.2 秒后停止转发运动。
+- 桥接持权时收到一次显式零速度，就会在下一个发送周期发零并交权。交权期间收到的
+  非零速度会被丢弃。交权完成后需要新的非零速度才能重新申请控制权。持续发零不会申请或续租。
+- 断流时默认 0.2 秒后停止转发运动。
   已注册语音会话时同时交权。语音离线时保留原有宽限期，期间发零并续租，
   到最后一条有效命令的 5 秒后交权。可用 `cmd_vel_timeout_s` 和 `control_release_timeout_s`
   调整这两个超时，后者必须更大。
@@ -125,6 +127,7 @@ ros2 topic pub --rate 10 /cmd_vel geometry_msgs/msg/Twist \
 - launch 默认每秒发送 10 次，单次速度有效期 600 ms；非法数值、退出 RL、故障、
   断线及发送失败都会清除缓存。退出节点时仅清零自身速度并释放自身控制权，
   不请求关机或切换状态。断线后每秒重试连接，重连后等待新的 ROS 命令。
+  单次 `NaN` 或 `Inf` 不会锁住后续合法输入，也不能解除接管期间的输入限制。
   直接 `ros2 run` 时，`velocity_ttl_ms` 和 `socket_timeout_ms` 的节点默认值均为
   300 ms；launch 将这两项覆盖为 600 ms。
 - 订阅 `geometry_msgs/msg/Twist`，只取 `linear.x/y` 和 `angular.z`；QoS 为
@@ -139,6 +142,9 @@ ros2 topic pub --rate 10 /cmd_vel geometry_msgs/msg/Twist \
 ```bash
 ros2 topic echo /g1_cmd_vel_bridge/status
 ```
+
+恢复导航后，若持续输入已停止超过 `cmd_vel_timeout_s`，且其余条件已满足，
+`blocked` 会自行变为 `false`。无需先发送速度来刷新状态。
 
 全部参数及默认值定义在 [`launch/g1/g1_cmd_vel_bridge.launch.py`](launch/g1/g1_cmd_vel_bridge.launch.py)，
 可通过同名 launch 参数覆盖：`cmd_vel_topic`、`min_angular_velocity`、`cmd_vel_timeout_s`、`control_release_timeout_s`、`publish_rate_hz`、

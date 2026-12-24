@@ -75,27 +75,41 @@ public:
     ~G1CmdVelBridge() override { Idle(client_.LatestStatus()); }
 
 private:
-    void Receive(const geometry_msgs::msg::Twist& message) {
-        const auto status = client_.LatestStatus();
-        const auto now = Clock::now();
-        const auto access = client_.Navigation();
-        const bool stopped = message.linear.x == 0 && message.linear.y == 0 && message.angular.z == 0;
-        if (stopped || std::chrono::duration<double>(now - last_input_).count() > timeout_s_) {
+    bool Releasing(const operator_service::Status& status) const {
+        // The last status can still show us as owner after a successful release.
+        return release_pending_ || (status.owns_control && !lease_acquired_);
+    }
+
+    void ExpireInhibition(Clock::time_point now) {
+        if (now - last_input_ > std::chrono::duration<double>(timeout_s_)) {
             inhibited_ = false;
         }
+    }
+
+    void Receive(const geometry_msgs::msg::Twist& message) {
+        const auto now = Clock::now();
+        ExpireInhibition(now);
         last_input_ = now;
-        if (access.inhibited || !Ready(status) || !std::isfinite(message.linear.x) ||
-            !std::isfinite(message.linear.y) || !std::isfinite(message.angular.z)) {
+        have_command_ = false;
+        if (!std::isfinite(message.linear.x) || !std::isfinite(message.linear.y) ||
+            !std::isfinite(message.angular.z)) {
+            // Bad samples neither start nor clear a handover block.
+            return;
+        }
+        const auto status = client_.LatestStatus();
+        if (message.linear.x == 0 && message.linear.y == 0 && message.angular.z == 0) {
+            inhibited_ = false;
+            // A later sample in this timer period must not cancel the release.
+            release_pending_ = lease_acquired_;
+            return;
+        }
+        const auto access = client_.Navigation();
+        if (access.inhibited || !Ready(status)) {
             // Drop ongoing commands across handover, even if the publisher keeps refreshing them.
-            inhibited_ = !stopped;
-            have_command_ = false;
+            inhibited_ = true;
             return;
         }
-        if (stopped || inhibited_ || !access.revision) {
-            // Explicit zero ends our turn. A stream of zeros must never acquire or renew control.
-            have_command_ = false;
-            return;
-        }
+        if (Releasing(status) || inhibited_ || !access.revision) return;
         target_ = {message.linear.x, message.linear.y, message.angular.z};
         if (target_.wz != 0.0 && std::abs(target_.wz) < min_angular_velocity_) {
             target_.wz = std::copysign(min_angular_velocity_, target_.wz);
@@ -117,24 +131,30 @@ private:
     void Idle(const operator_service::Status& status) {
         have_command_ = false;
         target_ = {};
-        if (client_.Connected() && (lease_acquired_ || status.owns_control)) {
+        if (client_.Connected() && lease_acquired_) {
             if (Ready(status) && status.owns_control) {
                 (void)client_.SetVelocity({}, velocity_ttl_ms_);
             }
-            (void)client_.ReleaseControl();
+            if (!client_.ReleaseControl().ok && status.owns_control) {
+                release_pending_ = true;
+                return;
+            }
         }
         lease_acquired_ = false;
+        release_pending_ = false;
     }
 
     void Tick() {
         auto status = client_.LatestStatus();
         const auto access = client_.Navigation();
         if (access.inhibited && have_command_) inhibited_ = true;
+        ExpireInhibition(Clock::now());
+        const bool blocked = !access.revision || !Ready(status) || inhibited_ || Releasing(status);
         std_msgs::msg::String report;
         report.data = "state=" + status.state + " online=" + (status.online ? "true" : "false") +
             " owner=" + status.owner +
-            " blocked=" + (!access.revision || inhibited_ ? "true" : "false") +
-            " forwarding=" + (access.revision && Ready(status) && status.owns_control && Fresh() ? "true" : "false");
+            " blocked=" + (blocked ? "true" : "false") +
+            " forwarding=" + (!blocked && status.owns_control && Fresh() ? "true" : "false");
         status_pub_->publish(report);
 
         if (!client_.Connected()) {
@@ -155,8 +175,7 @@ private:
             }
             return;
         }
-        if (!access.revision || !Ready(status) || !WithinReleaseTimeout() ||
-            (!access.hold_idle && !Fresh())) {
+        if (blocked || !WithinReleaseTimeout() || (!access.hold_idle && !Fresh())) {
             Idle(status);
             return;
         }
@@ -187,7 +206,6 @@ private:
             }
             return;
         }
-        lease_acquired_ = true;
         if (now - last_renew_ >= std::chrono::milliseconds(250)) {
             const auto reply = client_.RenewControl();
             last_renew_ = Clock::now();
@@ -224,6 +242,7 @@ private:
     Clock::time_point last_input_{};
     bool have_command_ = false;
     bool lease_acquired_ = false;
+    bool release_pending_ = false;
     double timeout_s_ = 0.2;
     double min_angular_velocity_ = 0.3;
     double release_timeout_s_ = 5.0;
