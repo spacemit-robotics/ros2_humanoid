@@ -68,17 +68,16 @@ ros2 bag play /path/to/rgbd_lio_odom_data_u1 --clock \
 
 ## 快速开始：仅桥接 cmd_vel
 
-以下流程在 `spacemit_robot` 根目录执行。
-
-准备 ROS2 Humble，并先构建 `application/native/humanoid_common`，确保
-`robot_base`、`transport_executor` 和 `operator_client` 已安装到 `output/staging`。
-G1 target 需要启用 `application/ros2/humanoid`，编译并加载环境：
+安装 ROS 2 Humble 后，在 `spacemit_robot` 根目录执行以下命令。
+默认 G1 target 没有启用 `application/ros2/humanoid`，执行 `m -R` 会跳过速度桥。
+先用 `m -C` 构建 G1 和 `humanoid_common`，再单独编译 ROS 2 包。
+升级速度桥时也要先更新并重编 `humanoid_common`，以使用配套的导航控制权接口。
 
 ```bash
 source build/envsetup.sh
 lunch k3-com260-kit-humanoid-unitree-g1
 m -C
-m -R
+(cd application/ros2/humanoid && mm --with-deps)
 source output/staging/setup.bash  # zsh 使用 setup.zsh
 ```
 
