@@ -204,6 +204,10 @@ if(BUILD_TESTING)
     TIMEOUT 40
     ENV "FASTLIO_ODOM_EXECUTABLE=$<TARGET_FILE:fastlio_odom_converter_node>"
   )
+  ament_add_pytest_test(g1_cmd_vel tests/g1/test_g1_cmd_vel.py
+    TIMEOUT 30
+    ENV "G1_CMD_VEL_EXECUTABLE=$<TARGET_FILE:g1_cmd_vel_bridge_node>" "ROS_LOCALHOST_ONLY=1"
+  )
   ament_add_pytest_test(g1_body_tf tests/g1/test_g1_body_tf.py
     TIMEOUT 40
     ENV

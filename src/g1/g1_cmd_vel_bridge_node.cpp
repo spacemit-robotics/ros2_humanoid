@@ -1,6 +1,7 @@
 /**
  * Copyright (C) 2026 SpacemiT (Hangzhou) Technology Co. Ltd.
  * SPDX-License-Identifier: Apache-2.0
+ * @file g1_cmd_vel_bridge_node.cpp
  * @brief Forward ROS velocities through the same operator client as hmi_tui.
  */
 #include <chrono>
@@ -21,7 +22,7 @@ using Clock = std::chrono::steady_clock;
 
 bool Ready(const operator_service::Status& status) {
     return status.online && status.hmi_connected && status.state == "RL" && !status.trajectory_enabled &&
-        !status.fault.active && !status.fault.latched;
+        !status.fault.active && !status.fault.latched && !status.motion_rearm_required;
 }
 
 class G1CmdVelBridge : public rclcpp::Node {
@@ -74,18 +75,47 @@ public:
     ~G1CmdVelBridge() override { Idle(client_.LatestStatus()); }
 
 private:
+    bool Releasing(const operator_service::Status& status) const {
+        // The last status can still show us as owner after a successful release.
+        return release_pending_ || (status.owns_control && !lease_acquired_);
+    }
+
+    void ExpireInhibition(Clock::time_point now) {
+        if (now - last_input_ > std::chrono::duration<double>(timeout_s_)) {
+            inhibited_ = false;
+        }
+    }
+
     void Receive(const geometry_msgs::msg::Twist& message) {
-        const auto status = client_.LatestStatus();
-        if (!Ready(status) || (!status.owns_control && !status.owner.empty()) || !std::isfinite(message.linear.x) ||
-            !std::isfinite(message.linear.y) || !std::isfinite(message.angular.z)) {
-            have_command_ = false;
+        const auto now = Clock::now();
+        ExpireInhibition(now);
+        last_input_ = now;
+        have_command_ = false;
+        if (!std::isfinite(message.linear.x) || !std::isfinite(message.linear.y) ||
+            !std::isfinite(message.angular.z)) {
+            // Bad samples neither start nor clear a handover block.
             return;
         }
+        const auto status = client_.LatestStatus();
+        if (message.linear.x == 0 && message.linear.y == 0 && message.angular.z == 0) {
+            inhibited_ = false;
+            // A later sample in this timer period must not cancel the release.
+            release_pending_ = lease_acquired_;
+            return;
+        }
+        const auto access = client_.Navigation();
+        if (access.inhibited || !Ready(status)) {
+            // Drop ongoing commands across handover, even if the publisher keeps refreshing them.
+            inhibited_ = true;
+            return;
+        }
+        if (Releasing(status) || inhibited_ || !access.revision) return;
         target_ = {message.linear.x, message.linear.y, message.angular.z};
         if (target_.wz != 0.0 && std::abs(target_.wz) < min_angular_velocity_) {
             target_.wz = std::copysign(min_angular_velocity_, target_.wz);
         }
-        last_command_ = Clock::now();
+        revision_ = access.revision;
+        last_command_ = now;
         have_command_ = true;
     }
 
@@ -101,21 +131,30 @@ private:
     void Idle(const operator_service::Status& status) {
         have_command_ = false;
         target_ = {};
-        if (client_.Connected() && (lease_acquired_ || status.owns_control)) {
+        if (client_.Connected() && lease_acquired_) {
             if (Ready(status) && status.owns_control) {
                 (void)client_.SetVelocity({}, velocity_ttl_ms_);
             }
-            (void)client_.ReleaseControl();
+            if (!client_.ReleaseControl().ok && status.owns_control) {
+                release_pending_ = true;
+                return;
+            }
         }
         lease_acquired_ = false;
+        release_pending_ = false;
     }
 
     void Tick() {
         auto status = client_.LatestStatus();
+        const auto access = client_.Navigation();
+        if (access.inhibited && have_command_) inhibited_ = true;
+        ExpireInhibition(Clock::now());
+        const bool blocked = !access.revision || !Ready(status) || inhibited_ || Releasing(status);
         std_msgs::msg::String report;
         report.data = "state=" + status.state + " online=" + (status.online ? "true" : "false") +
             " owner=" + status.owner +
-            " forwarding=" + (Ready(status) && status.owns_control && Fresh() ? "true" : "false");
+            " blocked=" + (blocked ? "true" : "false") +
+            " forwarding=" + (!blocked && status.owns_control && Fresh() ? "true" : "false");
         status_pub_->publish(report);
 
         if (!client_.Connected()) {
@@ -126,14 +165,17 @@ private:
             }
             next_connect_ = now + std::chrono::seconds(1);
             try {
-                humanoid_operator::Connect(&client_, connection_file_, "g1_ros_cmd_vel", socket_timeout_ms_);
+                auto connection = operator_service::Client::ReadNavigationConnectionFile(connection_file_);
+                connection.timeout_ms = socket_timeout_ms_;
+                std::string error;
+                if (!client_.Connect(connection, &error)) throw std::runtime_error(error);
                 RCLCPP_INFO(get_logger(), "Connected to G1 operator service; waiting for a new cmd_vel");
             } catch (const std::exception& error) {
                 RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "%s", error.what());
             }
             return;
         }
-        if (!Ready(status) || !WithinReleaseTimeout()) {
+        if (blocked || !WithinReleaseTimeout() || (!access.hold_idle && !Fresh())) {
             Idle(status);
             return;
         }
@@ -152,7 +194,7 @@ private:
                     Idle(status);
                 }
             } else {
-                const auto reply = client_.AcquireControl();
+                const auto reply = client_.AcquireNavigation(revision_);
                 // Even a timed-out request may have acquired a lease. Release it on failure.
                 lease_acquired_ = true;
                 last_renew_ = Clock::now();
@@ -164,7 +206,6 @@ private:
             }
             return;
         }
-        lease_acquired_ = true;
         if (now - last_renew_ >= std::chrono::milliseconds(250)) {
             const auto reply = client_.RenewControl();
             last_renew_ = Clock::now();
@@ -175,11 +216,13 @@ private:
         }
         // Recheck after synchronous RPCs, so a timeout or state change cannot replay a command.
         status = client_.LatestStatus();
-        if (!Ready(status) || !status.owns_control || !WithinReleaseTimeout()) {
+        const auto latest = client_.Navigation();
+        if (!latest.revision || !Ready(status) || !status.owns_control || !WithinReleaseTimeout() ||
+            (!latest.hold_idle && !Fresh())) {
             Idle(status);
             return;
         }
-        // Keep renewing the lease and sending zero between the two timeouts.
+        // Without a voice session, retain the configured grace period on input silence.
         const auto command = Fresh() ? target_ : operator_service::Velocity{};
         const auto reply = client_.SetVelocity(command, velocity_ttl_ms_);
         if (!reply.ok) {
@@ -194,8 +237,12 @@ private:
     rclcpp::TimerBase::SharedPtr timer_;
     std::string connection_file_;
     operator_service::Velocity target_;
+    bool inhibited_ = false;
+    uint64_t revision_ = 0;
+    Clock::time_point last_input_{};
     bool have_command_ = false;
     bool lease_acquired_ = false;
+    bool release_pending_ = false;
     double timeout_s_ = 0.2;
     double min_angular_velocity_ = 0.3;
     double release_timeout_s_ = 5.0;

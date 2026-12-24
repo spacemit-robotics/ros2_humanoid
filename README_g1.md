@@ -68,17 +68,16 @@ ros2 bag play /path/to/rgbd_lio_odom_data_u1 --clock \
 
 ## 快速开始：仅桥接 cmd_vel
 
-以下流程在 `spacemit_robot` 根目录执行。
-
-准备 ROS2 Humble，并先构建 `application/native/humanoid_common`，确保
-`robot_base`、`transport_executor` 和 `operator_client` 已安装到 `output/staging`。
-G1 target 需要启用 `application/ros2/humanoid`，编译并加载环境：
+安装 ROS 2 Humble 后，在 `spacemit_robot` 根目录执行以下命令。
+默认 G1 target 没有启用 `application/ros2/humanoid`，执行 `m -R` 会跳过速度桥。
+先用 `m -C` 构建 G1 和 `humanoid_common`，再单独编译 ROS 2 包。
+升级速度桥时也要先更新并重编 `humanoid_common`，以使用配套的导航控制权接口。
 
 ```bash
 source build/envsetup.sh
 lunch k3-com260-kit-humanoid-unitree-g1
 m -C
-m -R
+(cd application/ros2/humanoid && mm --with-deps)
 source output/staging/setup.bash  # zsh 使用 setup.zsh
 ```
 
@@ -112,16 +111,23 @@ ros2 topic pub --rate 10 /cmd_vel geometry_msgs/msg/Twist \
 - 仅在反馈在线、HMI 已连接、状态为 `RL`、未启用轨迹播放且没有活动或锁存故障时
   接收速度；其他状态收到的命令直接丢弃，进入 RL 后必须重新发布。
   桥接不检查固定策略名称。
-- 收到新命令后才申请控制权；其他客户端持有控制权时丢弃命令，不抢占。
-  从 TUI 交接时先按 `U`。ROS 停止发速度后，默认 0.2 秒开始下发零速度，但继续
-  续租；距离最后一条有效 `cmd_vel` 达到 5 秒后才释放控制权，随后可在 TUI 按 `L`
-  重新接管。5 秒内收到新速度会直接恢复转发，并重新计算两个超时，无需重新申请控制权。
-  持续发布速度会持续申请／续租，交回 TUI 前先停掉发布者。
-- `cmd_vel_timeout_s` 控制清零超时，`control_release_timeout_s` 控制释放超时，
-  两者均从最后一条有效 `cmd_vel` 开始计时，释放超时必须大于清零超时。
+- 只有新的非零速度可以申请控制权。其他客户端持权、语音已授权或导航暂停时丢弃输入。
+  语音仅对话时允许导航。速度桥持权时不允许授予语音动作权限。从 TUI 交接时先按 `U`。
+- 桥接持权时收到一次显式零速度，就会在下一个发送周期发零并交权。交权期间收到的
+  非零速度会被丢弃。交权完成后需要新的非零速度才能重新申请控制权。持续发零不会申请或续租。
+- 断流时默认 0.2 秒后停止转发运动。
+  已注册语音会话时同时交权。语音离线时保留原有宽限期，期间发零并续租，
+  到最后一条有效命令的 5 秒后交权。可用 `cmd_vel_timeout_s` 和 `control_release_timeout_s`
+  调整这两个超时，后者必须更大。
+- 网页和 Android 可点击“暂停导航速度并接管”。服务沿用原有速度平滑，
+  等目标、指令和运控回报速度持续归零至少 200 ms 且反馈有效后放行新运动。RL Gym 零速时仍可能原地踏步。
+  人工交权不会自行恢复导航。先取消旧 Nav2 目标、停止旧发布者，交权后点“允许导航”再发新任务。
+  暂停期间持续输入的非零速度须先回零或断流超过 `cmd_vel_timeout_s`。
+  `Twist` 没有任务编号，无法区分断流后重发的旧目标和新任务。桥接不会主动取消 Nav2 目标。
 - launch 默认每秒发送 10 次，单次速度有效期 600 ms；非法数值、退出 RL、故障、
   断线及发送失败都会清除缓存。退出节点时仅清零自身速度并释放自身控制权，
   不请求关机或切换状态。断线后每秒重试连接，重连后等待新的 ROS 命令。
+  单次 `NaN` 或 `Inf` 不会锁住后续合法输入，也不能解除接管期间的输入限制。
   直接 `ros2 run` 时，`velocity_ttl_ms` 和 `socket_timeout_ms` 的节点默认值均为
   300 ms；launch 将这两项覆盖为 600 ms。
 - 订阅 `geometry_msgs/msg/Twist`，只取 `linear.x/y` 和 `angular.z`；QoS 为
@@ -137,6 +143,9 @@ ros2 topic pub --rate 10 /cmd_vel geometry_msgs/msg/Twist \
 ros2 topic echo /g1_cmd_vel_bridge/status
 ```
 
+恢复导航后，若持续输入已停止超过 `cmd_vel_timeout_s`，且其余条件已满足，
+`blocked` 会自行变为 `false`。无需先发送速度来刷新状态。
+
 全部参数及默认值定义在 [`launch/g1/g1_cmd_vel_bridge.launch.py`](launch/g1/g1_cmd_vel_bridge.launch.py)，
 可通过同名 launch 参数覆盖：`cmd_vel_topic`、`min_angular_velocity`、`cmd_vel_timeout_s`、`control_release_timeout_s`、`publish_rate_hz`、
 `velocity_ttl_ms`、`socket_timeout_ms`、`connection_file`、`robot_config_path`，例如：
@@ -149,7 +158,23 @@ ros2 launch humanoid g1_cmd_vel_bridge.launch.py cmd_vel_topic:=/navigation/cmd_
 `$HOME/.local/state/humanoid-operator/g1/connection.json`。如设置了 `G1_CONFIG` 或
 自定义 `operator_service.connection_file`，用 `robot_config_path:=/绝对路径/g1.yaml`
 或 `connection_file:=/绝对路径/connection.json` 指向相同配置；显式 connection 文件优先。
-节点和 `hmi_runtime` 应以同一用户运行，也可用于 `run_g1.sh --real` 启动的服务。
+同机时节点和 `hmi_runtime` 应以同一用户运行，也可用于 `run_g1.sh --real` 启动的服务。
+
+速度桥、`humanoid_common` 及启用 `operator_service.managed_motion` 的 G1 配置须配套升级。
+跨机时在导航板单独准备仅当前用户可读的文件，例如 `~/g1_navigation_connection.json`。
+从运控板的私有连接文件中只取 `navigation_token`，将地址改成导航板可达的运控板地址。
+旧版普通 `token` 无法代替导航凭据。不要复制运控板整份连接文件。
+
+```json
+{
+  "endpoint": "ws://<运控板IP>:8766",
+  "navigation_token": "<运控板生成的导航凭据>"
+}
+```
+
+```bash
+ros2 launch humanoid g1_cmd_vel_bridge.launch.py connection_file:=$HOME/g1_navigation_connection.json
+```
 
 ## G1 实机：腰部与 IMU 动态 TF
 
@@ -179,8 +204,7 @@ run_g1.sh --real --listen 0.0.0.0
 }
 ```
 
-可以取小脑服务生成的 `connection.json`，在大脑的副本中将 `endpoint` 的本机地址
-改成小脑实际 IP。token 是连接凭据，文件应只允许运行节点的用户读取。
+TF 节点沿用 `token` 字段，可填运控板的 `public_token`。仅保存上述两项，文件应只允许运行节点的用户读取。
 
 在大脑加载 ROS 2 和本包环境后启动：
 
@@ -484,8 +508,8 @@ ros2 launch humanoid g1_rgbd_nav2.launch.py --show-args
 - 收到 `/cmd_vel` 但机器人不动：确认反馈在线、HMI 已连接、状态为 `RL` 且无故障，
   未启用轨迹播放，并确认其他客户端未持有控制权。节点不会自动选择策略或切换 FSM；从 TUI 交接时
   先按 `U`，进入 RL 后重新发布速度。
-- ROS 停止发速度后 TUI 暂时无法接管：默认 0.2 秒后清零速度，5 秒后释放控制权；
-  释放后可在 TUI 按 `L` 接管，交接前先停止 ROS 速度发布者。
+- TUI 暂时无法接管时检查速度桥的 `owner`、`blocked` 和 `forwarding`。先取消目标并让发布者发零后停止，
+  等待释放后按 `L` 接管。仅断流且语音离线时默认有 5 秒宽限期。
 - 相机 TF 不连通：确认 RealSense 的实际根 frame 与 `camera_frame` 一致，且驱动
   启用了 `publish_tf`。本 launch 不提供定位和里程计 TF。
 - RTAB-Map 没有地图或提示等待数据：检查 RGB、对齐深度、CameraInfo 的话题名与
