@@ -484,7 +484,16 @@ ros2 run nav2_map_server map_saver_cli -f "$HOME/g1_map" \
 完整仿真也可直接按 `humanoid_mujoco` 的 README 启动，避免重复启动同一组节点。
 
 导航参数集中在 [`config/g1/g1_rgbd_nav2_params.yaml`](config/g1/g1_rgbd_nav2_params.yaml)。
-当前使用 NavFn 全局规划、Regulated Pure Pursuit 路径跟踪、点云 voxel costmap 和
+局部和全局代价地图都使用二维 `ObstacleLayer`。两者用 `/camera/obstacles` 标记和清除障碍，
+用 `/camera/ground` 仅做射线清除。射线按 XY 平面投影，地面重新可见后可清除同一平面位置
+不同高度的旧标记。全局地图保留 `StaticLayer`，静态地图中的障碍不会随地面射线清除。
+局部和全局分别按 5 Hz、2 Hz 更新和发布，局部不再发布 `/local_costmap/voxel_grid`。
+
+清除依赖射线覆盖，视野外的旧标记仍可能保留。二维投影也可能越过近处的低矮物体，
+相机近距离盲区不能仅凭代价地图判断安全。首次使用时保持机器人静止，用可见障碍物验证
+放入、保留和移走时的两张代价地图，再进行行走测试。
+
+当前使用 NavFn 全局规划、Regulated Pure Pursuit 路径跟踪和
 速度平滑；限速参考 native `humanoid_unitree_g1/config/g1.yaml` 中三种常规运控
 （`stand`、`walk_mjlab`、`walk_rlgym`）的共同范围：纵向 `[-0.4, 0.7] m/s`、
 角速度 `[-1.0, 1.0] rad/s`。当前导航禁用倒退，平滑器纵向限速为 `[0.0, 0.7] m/s`，
