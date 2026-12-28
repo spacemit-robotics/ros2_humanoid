@@ -46,6 +46,17 @@ colcon build --cmake-args -DCMAKE_BUILD_TYPE=Release
 
 ## 通用
 
+### G1 Fast DDS 共享内存
+
+`config/g1/g1_fastdds.xml` 为每个 DDS 参与者配置 16 MiB 共享内存段，保留 UDPv4 跨机通信。
+`scripts/g1/start_odom.sh` 和 `scripts/g1/systemd/g1-realsense.service` 已指定该配置。
+手动分步启动时，在大脑板每个相关终端先执行以下命令。
+
+```bash
+export ROS_DOMAIN_ID=73
+export FASTRTPS_DEFAULT_PROFILES_FILE="$HOME/spacemit_robot/application/ros2/humanoid/config/g1/g1_fastdds.xml"
+```
+
 ### 速度控制节点
 
 按 [G1 速度桥说明](README_g1.md#快速开始仅桥接-cmd_vel) 单独准备包含 `endpoint` 与 `navigation_token` 的文件。
@@ -99,6 +110,9 @@ ros2 launch realsense2_camera rs_launch.py camera_namespace:=/ \
 ```
 
 配置网口到同一局域网静态 ip 即可
+
+可直接运行 `~/spacemit_robot/application/ros2/humanoid/scripts/g1/start_odom.sh`，按 Ctrl+C 一起停止三个节点。
+需要分步调试时才执行下面三组命令，避免重复启动。
 
 启动激光雷达
 
