@@ -13,6 +13,7 @@
 #include <rtabmap_msgs/msg/info.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <std_msgs/msg/string.hpp>
+#include <std_srvs/srv/empty.hpp>
 #include <tf2/LinearMath/Transform.h>
 #include <tf2_ros/transform_listener.h>
 #include <tf2_ros/buffer.h>
@@ -22,6 +23,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <future>
 #include <memory>
 #include <string>
 #include <unordered_set>
@@ -97,6 +99,18 @@ public:
     explicit Navigation(Console& console)
         : Node("g1_navigation_web"), console_(console), tf_(get_clock()), listener_(tf_, this, false) {
         action_ = rclcpp_action::create_client<Action>(this, "/navigate_to_pose");
+        // Wait for RTAB-Map in the HTTP worker. The ROS executor must keep processing the response and TF.
+        using Backup = std_srvs::srv::Empty;
+        auto client = create_client<Backup>("/rtabmap/backup");
+        console_.backup = [client] {
+            if (!client->service_is_ready()) throw Invalid("RTAB-Map 备份服务尚未就绪");
+            auto result = client->async_send_request(std::make_shared<Backup::Request>());
+            if (result.wait_for(90s) != std::future_status::ready) {
+                client->remove_pending_request(result);
+                throw Invalid("保存超时，请检查 RTAB-Map 日志和地图列表");
+            }
+            result.get();
+        };
         initial_ = create_publisher<PoseMsg>("/initialpose", 1);
         auto retained = rclcpp::QoS(1).transient_local().reliable();
         auto latest = rclcpp::QoS(1).best_effort();
@@ -178,7 +192,9 @@ public:
         timer_ = create_wall_timer(50ms, [this] {
             try {
                 if (++tick_ % 4 == 0) Update();
-                console_.Process([this](const auto& op, const auto& body) { Execute(op, body); });
+                console_.Process([this](const auto& op, const auto& body, Grid* snapshot) {
+                    Execute(op, body, snapshot);
+                });
             } catch (const std::exception& e) {
                 RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 5000, "%s", e.what());
             }
@@ -307,7 +323,10 @@ private:
         bool info = time - info_seen_ < 3s;
         bool matched = time - match_seen_ < 30s;
         bool tf = !robot.is_null() && !odom.is_null();
-        bool localized = live && tf && info && matched;
+        const bool mapping = console_.Mapping();
+        // In incremental SLAM the new graph defines map. There is no prior place to recognize.
+        const bool tracking = live && tf && info;
+        const bool localized = tracking && !mapping && matched;
         if (!nav) busy_ = false;
         if (!nav && owned_ && time - goal_sent_ > 5s) {
             Finish("lost", "Nav2 连接丢失，需现场确认机器人状态");
@@ -317,11 +336,11 @@ private:
             task_["state"] = "canceling";
             console_.log.Write("目标响应超时，收到回执后将自动取消", "WARN");
         }
-        can_init_ = live && initial_->get_subscription_count() && !busy_ && !owned_;
-        can_goal_ = localized && nav && bridge && bridge_ready_ && !busy_ && !owned_ &&
+        can_init_ = !mapping && live && initial_->get_subscription_count() && !busy_ && !owned_;
+        can_goal_ = (mapping ? tracking : localized) && nav && bridge && bridge_ready_ && !busy_ && !owned_ &&
             time - cloud_seen_ < 1500ms && time - rasters_["local"].received < 2s;
         Json status{{"robot", robot}, {"odom", odom}, {"nav", nav}, {"info", info}, {"matched", localized},
-            {"bridge", bridge ? bridge_ : ""}, {"allowed", bridge && bridge_ready_},
+            {"tracking", tracking}, {"bridge", bridge ? bridge_ : ""}, {"allowed", bridge && bridge_ready_},
             {"cloud", time - cloud_seen_ < 1500ms}, {"canInit", can_init_}, {"canGoal", can_goal_},
             {"busy", busy_ || owned_}, {"owned", owned_}, {"retryCancel", time - cancel_sent_ >= 3s},
             {"task", task_}, {"external", stack_present_},
@@ -406,7 +425,7 @@ private:
         task_ = {{"state", "pending"}, {"goal", {pose.pose.position.x, pose.pose.position.y, yaw}}};
     }
 
-    void Execute(const std::string& op, const Json& body) {
+    void Execute(const std::string& op, const Json& body, Grid* snapshot) {
         if (op == "cancel") return Cancel();
         if (busy_ || owned_) throw Invalid("已有导航任务，请先取消或等待结束");
         if (op == "no_goal") return;
@@ -417,6 +436,12 @@ private:
             return;
         }
         Update();
+        if (op == "save") {
+            if (!snapshot || !console_.Mapping() || !map_source_ || !rasters_["map"].grid.width ||
+                Steady::now() - info_seen_ > 3s) throw Invalid("请等待建图数据就绪");
+            *snapshot = rasters_["map"].grid;
+            return;
+        }
         double x = body.at("x"), y = body.at("y"), yaw = body.at("yaw");
         if (!std::isfinite(yaw) || std::abs(yaw) > 3.141593 || !rasters_["map"].grid.Free(x, y))
             throw Invalid("请在实时地图的空闲区域内选择位置，朝向需在 ±180° 内");

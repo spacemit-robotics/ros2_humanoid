@@ -2,10 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "storage.hpp"
 
+#include <fcntl.h>
 #include <sqlite3.h>
 #include <sys/stat.h>
 #include <zlib.h>
 #include <chrono>
+#include <cstdio>
+#include <ctime>
 #include <cstring>
 #include <fstream>
 #include <iostream>
@@ -46,7 +49,9 @@ int Nodes(const fs::path& path) {
 Json Metadata(const fs::path& path) {
     struct stat info {};
     if (stat(path.c_str(), &info) != 0) throw Invalid("无法读取文件信息");
-    return {{"bytes", info.st_size}, {"time", info.st_mtime}};
+    auto revision = std::to_string(info.st_ino) + "-" + std::to_string(info.st_ctim.tv_sec) + "-" +
+        std::to_string(info.st_ctim.tv_nsec);
+    return {{"bytes", info.st_size}, {"time", info.st_mtime}, {"revision", revision}};
 }
 
 void Backup(const fs::path& source, const fs::path& target) {
@@ -68,6 +73,48 @@ bool ValidName(const std::string& name) {
     }
     return true;
 }
+void WriteName(const fs::path& path, const std::string& name) {
+    auto temp = path.string() + ".tmp";
+    std::ofstream file(temp);
+    file << name << '\n';
+    file.close();
+    if (!file) throw Invalid("地图配置写入失败");
+    fs::rename(temp, path);
+}
+
+void Move(const fs::path& source, const fs::path& target) {
+    if (renameat2(AT_FDCWD, source.c_str(), AT_FDCWD, target.c_str(), RENAME_NOREPLACE) != 0)
+        throw Invalid("移动地图失败，请检查名称冲突或目录权限");
+}
+
+void CheckClosed(const fs::path& path) {
+    for (auto suffix : {"-wal", "-journal", "-shm"}) {
+        if (fs::exists(path.string() + suffix)) throw Invalid("数据库仍在使用中");
+    }
+}
+
+// The backup service can flush the graph before the shutdown-only optimized grid is written.
+// Store the aligned live grid in the snapshot, leaving the running database untouched.
+void StorePreview(const fs::path& path, const Grid& grid) {
+    if (!grid.ValidSize() || grid.cells.size() != size_t(grid.width) * grid.height ||
+        grid.frame != "map" || std::abs(grid.yaw) > 1e-6) throw Invalid("当前栅格无法保存");
+    auto db = Open(path, SQLITE_OPEN_READWRITE);
+    uLongf size = compressBound(grid.cells.size());
+    std::vector<Bytef> data(size + 12);
+    if (compress2(data.data(), &size, reinterpret_cast<const Bytef*>(grid.cells.data()),
+            grid.cells.size(), Z_BEST_SPEED) != Z_OK) throw Invalid("压缩栅格失败");
+    uint32_t shape[] = {grid.height, grid.width, 1};
+    std::memcpy(data.data() + size, shape, sizeof(shape));
+    sqlite3_stmt* raw = nullptr;
+    const char* sql = "UPDATE Admin SET opt_map=?,opt_map_x_min=?,opt_map_y_min=?,opt_map_resolution=?";
+    int rc = sqlite3_prepare_v2(db.get(), sql, -1, &raw, nullptr);
+    Statement stmt(raw, sqlite3_finalize);
+    if (rc != SQLITE_OK || sqlite3_bind_blob(raw, 1, data.data(), size + 12, SQLITE_STATIC) != SQLITE_OK ||
+        sqlite3_bind_double(raw, 2, grid.x) != SQLITE_OK || sqlite3_bind_double(raw, 3, grid.y) != SQLITE_OK ||
+        sqlite3_bind_double(raw, 4, grid.resolution) != SQLITE_OK || sqlite3_step(raw) != SQLITE_DONE ||
+        sqlite3_changes(db.get()) != 1) throw Invalid("保存栅格失败");
+}
+
 }  // namespace
 
 Log::Log(const fs::path& root) : root_(root / "logs") {
@@ -127,8 +174,8 @@ Library::Library(const fs::path& root) : root_(root) {
 }
 
 fs::path Library::Path(const std::string& name, bool trash) const {
-    if (!ValidName(name) || (trash && name == kDefault)) throw Invalid("地图名称仅支持文字、数字、短横线和下划线");
-    fs::path dir = name == kDefault ? root_.parent_path() : root_ / (trash ? "trash" : "maps");
+    if (!ValidName(name)) throw Invalid("地图名称仅支持文字、数字、短横线和下划线");
+    fs::path dir = !trash && name == kDefault ? root_.parent_path() : root_ / (trash ? "trash" : "maps");
     auto path = dir / (name + ".db");
     if (fs::is_symlink(path)) throw Invalid("不支持地图软链接");
     return path;
@@ -136,19 +183,84 @@ fs::path Library::Path(const std::string& name, bool trash) const {
 
 std::string Library::Selected() const {
     std::string name;
-    if (!std::getline(std::ifstream(root_ / "selected"), name)) return kDefault;
-    if (!ValidName(name)) throw Invalid("地图选择文件无效");
+    if (!std::getline(std::ifstream(root_ / "selected"), name)) name = kDefault;
+    if (name.empty() || !fs::is_regular_file(Path(name))) return {};
     return name;
 }
 
-void Library::CheckSelected() const {
-    Nodes(Path(Selected()));
+std::string Library::MappingName() const {
+    std::string name;
+    std::getline(std::ifstream(root_ / "mapping"), name);
+    if (!name.empty() && (!ValidName(name) || name.rfind("slam_", 0) != 0))
+        throw Invalid("建图配置无效");
+    return name;
+}
+
+std::string Library::Prepare(const std::string& mode) {
+    std::string name;
+    if (mode == "mapping") {
+        if (fs::space(root_).available < 256 * 1024 * 1024) throw Invalid("磁盘空间不足");
+        auto seconds = std::time(nullptr);
+        std::tm tm{};
+        localtime_r(&seconds, &tm);
+        char stamp[32];
+        std::strftime(stamp, sizeof(stamp), "slam_%Y%m%d_%H%M%S", &tm);
+        name = stamp;
+        for (unsigned int n = 1; fs::exists(Path(name)) || fs::exists(Path(name, true)); ++n) {
+            name = std::string(stamp) + "_" + std::to_string(n);
+        }
+        CheckClosed(Path(name));
+    } else if (mode == "localization") {
+        auto selected = Selected();
+        if (selected.empty()) throw Invalid("请先选用已有地图");
+        Nodes(Path(selected));
+    } else {
+        throw Invalid("未知导航模式");
+    }
+    WriteName(root_ / "mapping", name);
+    return name;
+}
+
+void Library::Save(const std::string& working, const std::string& dest, const Grid& grid,
+    const std::function<void()>& backup) {
+    auto source = Path(working);
+    auto target = Path(dest);
+    if (working != MappingName() || !fs::is_regular_file(source)) throw Invalid("当前建图数据库尚未就绪");
+    if (dest == kDefault || fs::exists(target) || fs::exists(Path(dest, true)))
+        throw Invalid("名称已占用，请换一个名称");
+    CheckClosed(target);
+    if (fs::space(root_).available < fs::file_size(source) + 256 * 1024 * 1024)
+        throw Invalid("磁盘空间不足");
+    fs::path snapshot(source.string() + ".back");
+    if (fs::is_symlink(snapshot)) throw Invalid("快照路径无效");
+    const auto before = fs::exists(snapshot) ? Metadata(snapshot)["revision"] : Json(nullptr);
+    backup();
+    if (!fs::is_regular_file(snapshot) || fs::is_symlink(snapshot) || Metadata(snapshot)["revision"] == before)
+        throw Invalid("RTAB-Map 未生成新快照，请检查服务日志");
+    Nodes(snapshot);
+    {
+        auto db = Open(snapshot);
+        auto stmt = Query(db.get(), "PRAGMA quick_check");
+        if (std::string(reinterpret_cast<const char*>(sqlite3_column_text(stmt.get(), 0))) != "ok")
+            throw Invalid("快照完整性检查失败");
+    }
+    StorePreview(snapshot, grid);
+    Move(snapshot, target);
+}
+
+void Library::Purge(const std::string& name, const std::string& revision) {
+    // Permanent deletion can only target the exact trash entry the browser displayed.
+    auto path = Path(name, true);
+    if (!fs::is_regular_file(path) || Metadata(path)["revision"] != revision)
+        throw Invalid("回收站记录已变化，请刷新后重试");
+    CheckClosed(path);
+    if (!fs::remove(path)) throw Invalid("回收站记录不存在");
 }
 
 Json Library::List() const {
     Json files = Json::array();
     auto add = [&](const std::string& name, bool trash) {
-        if (!ValidName(name) || (trash && name == kDefault)) return;
+        if (!ValidName(name)) return;
         auto path = Path(name, trash);
         if (!fs::is_regular_file(path)) return;
         Json entry = Metadata(path);
@@ -172,7 +284,7 @@ Json Library::List() const {
     add(kDefault, false);
     for (bool trash : {false, true}) {
         for (auto& file : fs::directory_iterator(root_ / (trash ? "trash" : "maps"))) {
-            if (file.is_symlink() || file.path().extension() != ".db" || file.path().stem() == kDefault) continue;
+            if (file.is_symlink() || file.path().extension() != ".db" || (!trash && file.path().stem() == kDefault)) continue;
             add(file.path().stem(), trash);
         }
     }
@@ -204,26 +316,34 @@ Grid Library::Preview(const std::string& name) const {
     return grid;
 }
 
-void Library::Change(const std::string& op, const std::string& name, const std::string& dest) {
+void Library::Change(const std::string& op, const std::string& name, const std::string& dest,
+    const std::string& revision) {
     auto source = Path(name, op == "restore");
     if (!fs::is_regular_file(source)) throw Invalid("地图不存在");
+    if (op != "backup" && !revision.empty() && Metadata(source)["revision"] != revision)
+        throw Invalid("地图已变化，请刷新后重试");
     if (op == "select") {
         Nodes(source);
-        auto temp = root_ / "selected.tmp";
-        std::ofstream file(temp);
-        file << name << '\n';
-        file.close();
-        if (!file) throw Invalid("保存地图选择失败");
-        fs::rename(temp, root_ / "selected");
+        WriteName(root_ / "selected", name);
         return;
     }
-    if (op != "backup" && (name == kDefault || name == Selected())) throw Invalid("默认地图和已选地图受保护");
-    if (op != "backup" && op != "rename" && op != "archive" && op != "restore") throw Invalid("未知地图操作");
-    std::string next = (op == "backup" || op == "rename") ? dest : name;
-    auto target = Path(next, op == "archive");
-    if (next == kDefault || fs::exists(target) ||
-        ((op == "backup" || op == "rename") && fs::exists(Path(next, true))))
+    if (op == "archive" || op == "restore") {
+        auto target = Path(name, op == "archive");
+        CheckClosed(source);
+        CheckClosed(target);
+        if (fs::exists(target)) throw Invalid("目标位置已有同名地图");
+        const bool deselect = op == "archive" && name == Selected();
+        Move(source, target);
+        if (deselect) WriteName(root_ / "selected", "");
+        return;
+    }
+    if (op != "rename" && op != "backup") throw Invalid("未知地图操作");
+    if (op == "rename" && (name == kDefault || name == Selected()))
+        throw Invalid("默认地图和已选地图不能改名");
+    auto target = Path(dest);
+    if (dest == kDefault || fs::exists(target) || fs::exists(Path(dest, true)))
         throw Invalid("名称已占用，请换一个名称");
+    CheckClosed(target);
     if (op == "backup") {
         Nodes(source);
         auto temp = root_ / "maps" / ".backup.tmp";
@@ -231,16 +351,14 @@ void Library::Change(const std::string& op, const std::string& name, const std::
         try {
             Backup(source, temp);
             Nodes(temp);
-            fs::rename(temp, target);
+            Move(temp, target);
         } catch (...) {
             fs::remove(temp);
             throw;
         }
     } else {
-        for (auto suffix : {"-wal", "-journal", "-shm"}) {
-            if (fs::exists(source.string() + suffix)) throw Invalid("数据库仍在使用中");
-        }
-        fs::rename(source, target);
+        CheckClosed(source);
+        Move(source, target);
     }
 }
 }  // namespace g1_web

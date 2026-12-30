@@ -5,6 +5,8 @@
 import json
 import os
 from pathlib import Path
+import runpy
+import shutil
 import signal
 import socket
 import sqlite3
@@ -13,15 +15,18 @@ import subprocess
 import tempfile
 import threading
 import time
+from unittest.mock import patch
 import urllib.error
 import urllib.request
 import zlib
 
 from geometry_msgs.msg import Point32, PolygonStamped, PoseStamped
 from geometry_msgs.msg import PoseWithCovarianceStamped, TransformStamped
+from launch import LaunchContext
 from map_msgs.msg import OccupancyGridUpdate
 from nav2_msgs.action import NavigateToPose
 from nav_msgs.msg import OccupancyGrid, Path as Plan
+import pytest
 import rclpy
 from rclpy.action import ActionServer, CancelResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
@@ -30,7 +35,9 @@ from rclpy.qos import DurabilityPolicy, QoSProfile
 from rtabmap_msgs.msg import Info
 from sensor_msgs.msg import PointCloud2, PointField
 from std_msgs.msg import String
+from std_srvs.srv import Empty
 from tf2_ros import TransformBroadcaster
+import yaml
 
 
 def wait_for(test, seconds=10):
@@ -180,10 +187,12 @@ esac
                 'Content-Type': 'application/json'},
                 data=None if body is None else json.dumps(body).encode())
             try:
-                with urllib.request.urlopen(req, timeout=3) as response:
+                with urllib.request.urlopen(req, timeout=8) as response:
                     result = response.read()
                     assert response.status == code
-                    return result if op.startswith('layer/') else json.loads(result)
+                    if op.startswith('layer/') or op == 'preview':
+                        return result
+                    return json.loads(result)
             except urllib.error.HTTPError as error:
                 assert error.code == code, error.read()
 
@@ -199,13 +208,23 @@ esac
             assert api('maps', {})['selected'] == 'g1_rgbd_map'
             assert api('logs', {})
             wait_for(lambda: api()['stack'] == 'inactive')
+            api('start', dict(mode='unsupported'), 409)
+            api('start', dict(mode='localization', selected='old'), 409)
             api('start', {})
             wait_for(lambda: api()['stack'] == 'active')
+            assert api()['mode'] == 'localization'
+            api('map', dict(action='archive', name='g1_rgbd_map'), 409)
+            api('save', dict(name='invalid'), 409)
             api('start', {}, 409)
             api('stop', {})
             wait_for(lambda: api()['stack'] == 'inactive')
             api('map', dict(action='backup', name='g1_rgbd_map', dest='../test'), 409)
-            api('map', dict(action='archive', name='g1_rgbd_map'), 409)
+            api('map', dict(action='archive', name='g1_rgbd_map'))
+            assert (root / 'trash/g1_rgbd_map.db').is_file()
+            assert not api()['selected'] and 'preview' not in api()['layers']
+            api('start', dict(mode='localization'), 409)
+            api('map', dict(action='restore', name='g1_rgbd_map'))
+            assert (root.parent / 'g1_rgbd_map.db').is_file()
             api('map', dict(action='backup', name='g1_rgbd_map', dest='测试'))
             api('map', dict(action='rename', name='测试', dest='copy'))
             api('map', dict(action='archive', name='copy'))
@@ -214,19 +233,66 @@ esac
             api('map', dict(action='restore', name='copy'))
             api('map', dict(action='select', name='copy'))
             assert api()['selected'] == 'copy'
+            rev = api('maps', {})['files'][1]['revision']
+            api('map', dict(action='purge', name='copy', revision=rev), 409)
+            api('map', dict(action='archive', name='copy'))
+            assert not api()['selected']
+            deleted = root / 'trash/copy.db'
+            assert deleted.is_file() and not (root / 'maps/copy.db').exists()
+            api('map', dict(action='backup', name='g1_rgbd_map', dest='copy'), 409)
+            api('map', dict(action='purge', name='copy', revision=rev), 409)
+            assert deleted.is_file()
+            rev = api('maps', {})['files'][1]['revision']
+            api('map', dict(action='purge', name='copy', revision=rev))
+            assert not deleted.exists()
+            api('map', dict(action='purge', name='copy', revision=rev), 409)
             assert len(api('logs', {})) == 2
             api('clear', {})
             assert len(api('logs', {})) == 1
+            api('start', dict(mode='mapping'))
+            wait_for(lambda: api()['stack'] == 'active')
+            working = api()['working']
+            assert api()['mode'] == 'mapping' and working.startswith('slam_')
+            assert (root / 'mapping').read_text().strip() == working
+            db = root / 'maps' / (working + '.db')
+            setup_database(db)
+            api('save', dict(name='no_grid'), 409)
+            api('map', dict(action='backup', name=working, dest='invalid'), 409)
             rclpy.init()
             node = rclpy.create_node('web_test_robot')
             mock = MockRobot(node)
+
+            def backup(request, response):
+                shutil.copyfile(db, str(db) + '.back')
+                return response
+
+            node.create_service(Empty, '/rtabmap/backup', backup)
             executor = MultiThreadedExecutor(num_threads=3)
             executor.add_node(node)
             thread = threading.Thread(target=executor.spin, daemon=True)
             thread.start()
+            wait_for(lambda: api().get('canGoal'))
+            assert api()['tracking'] and not api()['matched'] and not api()['canInit']
+            pose = dict(x=-1., y=1., yaw=1.)
+            api('initial', pose, 409)
+            api('save', dict(name='快照', working='stale'), 409)
+            api('save', dict(name='快照', working=working))
+            api('save', dict(name='快照'), 409)
+            assert api('preview', dict(name='快照')).startswith(b'\x89PNG')
+            with sqlite3.connect(root / 'maps/快照.db') as saved:
+                grid = saved.execute('SELECT opt_map FROM Admin').fetchone()[0]
+                assert struct.unpack('<iii', grid[-12:]) == (120, 140, 1)
+                assert len(zlib.decompress(grid[:-12])) == 16800
+            api('goal', pose)
+            wait_for(lambda: api()['busy'])
+            api('save', dict(name='busy'), 409)
+            api('cancel', {})
+            wait_for(lambda: not api()['busy'])
+            api('stop', {})
+            wait_for(lambda: api()['stack'] == 'inactive')
+            assert db.is_file()
             wait_for(lambda: api().get('canInit') and api().get('cloud'))
             assert api()['live'] and not api()['canGoal']
-            pose = dict(x=-1., y=1., yaw=1.)
             api('goal', pose, 409)
             api('initial', pose)
             wait_for(lambda: mock.initial)
@@ -273,7 +339,28 @@ esac
             assert process.returncode == 0
 
 
-def test_navigation_script(tmp_path):
+def test_mapping_planner(tmp_path, monkeypatch):
+    """Limit planning through unknown space only during incremental SLAM."""
+    package = Path(__file__).resolve().parents[3]
+    monkeypatch.setattr(tempfile, 'tempdir', str(tmp_path))
+    lookup = 'ament_index_python.packages.get_package_share_directory'
+    with patch(lookup, return_value=str(package)):
+        launch = runpy.run_path(str(package / 'launch/g1/g1_rgbd_nav2.launch.py'))
+        include = launch['generate_launch_description']().entities[-1]
+    params = dict(include.launch_arguments)['params_file']
+    original = package / 'config/g1/g1_rgbd_nav2_params.yaml'
+    context = LaunchContext()
+    context.launch_configurations.update(params=str(original), mapping='false')
+    assert params.perform(context) == str(original)
+    context.launch_configurations['mapping'] = 'true'
+    rewritten = Path(params.perform(context))
+    expected = yaml.safe_load(original.read_text())
+    expected['planner_server']['ros__parameters']['GridBased']['allow_unknown'] = False
+    assert yaml.safe_load(rewritten.read_text()) == expected
+
+
+@pytest.mark.parametrize('mapping', [False, True])
+def test_navigation_script(tmp_path, mapping):
     """Check the supervised launch command lines using only stand-ins."""
     script = Path(__file__).resolve().parents[1] / 'systemd/navigation.sh'
     prefix = tmp_path / 'spacemit_robot/output/staging'
@@ -284,26 +371,41 @@ def test_navigation_script(tmp_path):
     profile.write_text('<profiles/>')
     root = tmp_path / '.ros/g1_web'
     (root / 'maps').mkdir(parents=True)
-    (root / 'selected').write_text('copy\n')
-    database = root / 'maps/copy.db'
-    database.write_bytes(b'stub')
+    if mapping:
+        (root / 'mapping').write_text('slam_20261230_120000\n')
+        database = root / 'maps/slam_20261230_120000.db'
+    else:
+        (root / 'selected').write_text('copy\n')
+        database = root / 'maps/copy.db'
+        database.write_bytes(b'stub')
     for name in ['ros2', 'start_odom.sh']:
         command = tmp_path / name
         command.write_text('#!/bin/bash\necho "$0 $*" >> "$HOME/commands"\nexec /bin/sleep 8\n')
         command.chmod(0o700)
-    proc = subprocess.Popen(
-        ['/bin/bash', str(script)], start_new_session=True,
-        env={'PATH': str(tmp_path), 'HOME': str(tmp_path),
-             'FASTRTPS_DEFAULT_PROFILES_FILE': str(profile)})
+    env = {'PATH': str(tmp_path), 'HOME': str(tmp_path),
+           'FASTRTPS_DEFAULT_PROFILES_FILE': str(profile)}
+    proc = subprocess.Popen(['/bin/bash', str(script)], start_new_session=True, env=env)
     try:
         log = tmp_path / 'commands'
         wait_for(lambda: log.exists() and len(log.read_text().splitlines()) == 5, seconds=4)
         lines = log.read_text()
         assert 'g1_cmd_vel_bridge.launch.py' in lines and 'control_release_timeout_s:=20' in lines
         assert 'g1_fact_tf.launch.py' in lines and 'start_odom.sh' in lines
-        assert 'g1_rgbd_slam.launch.py localization:=true database_path:=' + str(database) in lines
+        if mapping:
+            assert 'g1_rgbd_slam.launch.py database_path:=' + str(database) in lines
+            assert 'localization:=' not in lines
+            assert 'g1_rgbd_nav2.launch.py mapping:=true' in lines
+        else:
+            prefix = 'g1_rgbd_slam.launch.py localization:=true database_path:='
+            assert prefix + str(database) in lines
+            assert 'mapping:=true' not in lines
         assert 'g1_rgbd_nav2.launch.py' in lines
     finally:
         if proc.poll() is None:
-            os.killpg(proc.pid, signal.SIGTERM)
+            proc.send_signal(signal.SIGTERM)
         proc.wait(timeout=5)
+    if mapping:
+        database.write_bytes(b'keep')
+        retry = subprocess.run(['/bin/bash', str(script)], env=env, timeout=3)
+        assert retry.returncode != 0 and database.read_bytes() == b'keep'
+        assert log.read_text() == lines

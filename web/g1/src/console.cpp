@@ -44,6 +44,7 @@ Console::Console(const fs::path& root, const fs::path& assets, bool managed) : l
             .count();
     Preview();
     if (managed) {
+        mapping_name_ = maps_.MappingName();
         stack_ = "unknown";
         monitor_ = std::thread([this] { Monitor(); });
     }
@@ -73,7 +74,7 @@ void Console::Preview() {
     std::string name = maps_.Selected();
     Layer layer;
     try {
-        layer = maps_.Preview(name).Render("map");
+        if (!name.empty()) layer = maps_.Preview(name).Render("map");
     } catch (const std::exception& error) {
         log.Write(error.what(), "WARN");
     }
@@ -108,7 +109,7 @@ void Console::Update(Json status, bool live_map) {
 }
 
 // Run ROS commands on the single executor. An expired queued request must never move the robot later.
-void Console::Command(const std::string& op, const Json& body) {
+void Console::Command(const std::string& op, const Json& body, Grid* snapshot) {
     std::lock_guard<std::mutex> serial(dispatch_);
     std::promise<void> done;
     auto future = done.get_future();
@@ -116,7 +117,7 @@ void Console::Command(const std::string& op, const Json& body) {
         std::lock_guard<std::mutex> guard(queue_);
         pending_ = [&](const auto& execute) {
             try {
-                execute(op, body);
+                execute(op, body, snapshot);
                 done.set_value();
             } catch (...) {
                 done.set_exception(std::current_exception());
@@ -133,7 +134,12 @@ void Console::Command(const std::string& op, const Json& body) {
     future.get();
 }
 
-void Console::Process(const std::function<void(const std::string&, const Json&)>& execute) {
+bool Console::Mapping() {
+    std::lock_guard<std::mutex> guard(data_);
+    return stack_ == "active" && !mapping_name_.empty();
+}
+
+void Console::Process(const Executor& execute) {
     std::lock_guard<std::mutex> guard(queue_);
     if (pending_) {
         pending_(execute);
@@ -150,9 +156,13 @@ Response Console::Handle(const Request& req) {
             Json snapshot = state_;
             snapshot["selected"] = selected_;
             snapshot["stack"] = stack_;
+            bool mapping = !mapping_name_.empty() &&
+                (stack_ == "active" || stack_ == "activating" || stack_ == "deactivating");
+            snapshot["mode"] = mapping ? "mapping" : "localization";
+            snapshot["working"] = mapping ? mapping_name_ : "";
             Json meta = Json::object();
             for (const auto& [name, layer] : layers_) {
-                if ((name == "preview" && state_.value("live", false)) ||
+                if ((name == "preview" && (mapping || state_.value("live", false))) ||
                     (name == "map" && !state_.value("live", false)))
                     continue;
                 if (!layer.bytes.empty()) meta[name] = layer.meta;
@@ -215,7 +225,16 @@ Response Console::Api(const std::string& op, const Json& body, const std::string
     if (!serial) throw Invalid("其他操作进行中，请稍后重试");
     if (op == "maps") return {maps_.List().dump()};
     if (op == "preview") return {maps_.Preview(body.at("name")).Render("map").bytes, "image/png"};
-    if (op == "map") {
+    if (op == "save") {
+        if (!Mapping()) throw Invalid("仅在边建图边导航模式下可以保存新地图");
+        if (body.contains("working") && body.at("working") != mapping_name_)
+            throw Invalid("建图会话已变化，请重新确认");
+        const std::string name = body.at("name");
+        Grid snapshot;
+        Command("save", body, &snapshot);
+        maps_.Save(mapping_name_, name, snapshot, backup);
+        log.Write(peer + " 保存建图快照 " + mapping_name_ + " → " + name);
+    } else if (op == "map") {
         const std::string action = body.at("action"), name = body.at("name");
         if (action != "backup") {
             Command("idle", body);
@@ -224,8 +243,14 @@ Response Console::Api(const std::string& op, const Json& body, const std::string
                 throw Invalid("请先停止导航服务");
         }
         auto dest = body.value("dest", "");
-        maps_.Change(action, name, dest);
-        if (action == "select") Preview();
+        if (action == "purge") {
+            maps_.Purge(name, body.value("revision", ""));
+        } else {
+            if (action == "backup" && Mapping() && name == mapping_name_)
+                throw Invalid("请使用保存地图功能保存正在建图的数据库");
+            maps_.Change(action, name, dest, body.value("revision", ""));
+        }
+        if (action == "select" || action == "archive" || action == "restore") Preview();
         log.Write(peer + " 地图 " + action + " " + name + " " + dest);
     } else if (op == "start" || op == "stop") {
         bool start = op == "start";
@@ -235,17 +260,25 @@ Response Console::Api(const std::string& op, const Json& body, const std::string
             if (start ? (stack_ != "inactive" && stack_ != "failed") : stack_ != "active")
                 throw Invalid("当前导航服务状态不支持此操作");
         }
-        if (start) maps_.CheckSelected();
+        const auto mode = body.value("mode", "localization");
+        std::string working;
+        if (start) {
+            if (mode == "localization" && body.contains("selected") && body.at("selected") != maps_.Selected())
+                throw Invalid("已选地图发生变化，请刷新后确认");
+            working = maps_.Prepare(mode);
+        }
         int rc = std::system(start ? "systemctl --user start --no-block g1-navigation.service"
                                     : "systemctl --user stop --no-block g1-navigation.service");
         if (rc != 0) throw Invalid("无法控制 systemd 用户服务");
         std::lock_guard<std::mutex> guard(data_);
+        if (start) mapping_name_ = working;
         stack_ = start ? "activating" : "deactivating";
-        log.Write(peer + (start ? " 启动导航 " : " 停止导航 ") + selected_);
+        auto name = mapping_name_.empty() ? selected_ : mapping_name_;
+        log.Write(peer + (start ? " 启动导航 " : " 停止导航 ") + name);
     } else if (op == "goal" || op == "initial") {
         {
             std::lock_guard<std::mutex> guard(data_);
-            if (stack_ == "deactivating") throw Invalid("导航服务正在停止");
+            if (stack_ == "activating" || stack_ == "deactivating") throw Invalid("请等待导航服务切换完成");
         }
         Command(op, body);
         log.Write(peer + " " + op);

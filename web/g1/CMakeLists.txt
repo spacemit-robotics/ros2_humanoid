@@ -5,6 +5,7 @@ find_package(rcl_interfaces REQUIRED)
 find_package(rclcpp_action REQUIRED)
 find_package(rtabmap_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
+find_package(std_srvs REQUIRED)
 find_package(Boost CONFIG REQUIRED)
 find_package(PNG REQUIRED)
 find_package(SQLite3 REQUIRED)
@@ -14,7 +15,7 @@ add_executable(g1_navigation_web src/main.cpp src/console.cpp src/http.cpp src/s
 target_compile_features(g1_navigation_web PRIVATE cxx_std_17)
 target_include_directories(g1_navigation_web PRIVATE ${NLOHMANN_JSON_INCLUDE_DIR} ${Boost_INCLUDE_DIRS})
 ament_target_dependencies(g1_navigation_web action_msgs geometry_msgs map_msgs nav2_msgs
-  nav_msgs rcl_interfaces rclcpp rclcpp_action rtabmap_msgs sensor_msgs std_msgs tf2 tf2_ros)
+  nav_msgs rcl_interfaces rclcpp rclcpp_action rtabmap_msgs sensor_msgs std_msgs std_srvs tf2 tf2_ros)
 target_link_libraries(g1_navigation_web PNG::PNG SQLite::SQLite3 ZLIB::ZLIB pthread)
 # The K3 native linker otherwise spends minutes relaxing templated ROS/Beast code.
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "riscv64")

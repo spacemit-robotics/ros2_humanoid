@@ -15,6 +15,7 @@ const layers = new Map();
 let state = {},
     connected = false,
     mode = '',
+    navMode = 'localization',
     target = null,
     following = false;
 let width,
@@ -208,7 +209,7 @@ function draw() {
     $('follow').classList.toggle('selected', following);
     ctx.clearRect(0, 0, width, height);
     grid();
-    raster('preview');
+    if (navMode === 'localization') raster('preview');
     raster('map');
     if (connected && state.live) {
         raster('global');
@@ -236,7 +237,7 @@ function draw() {
         if (visible('axes') && state.odom) axes('odom', state.odom);
         drawRobot();
     }
-    if (visible('axes')) axes('map', [0, 0, 0]);
+    if (visible('axes') && $('empty').hidden) axes('map', [0, 0, 0]);
     const goal = target || (connected && state.owned && state.task?.goal);
     if (goal) {
         const [u, v] = screen(...goal),
@@ -377,11 +378,46 @@ function status(id, good, label, wait = '未连接') {
     $(id).className = good ? 'good' : '';
 }
 
+function idle() {
+    return connected && !state.external && !state.busy && ['inactive', 'failed'].includes(state.stack);
+}
+
+function hint(s, active, mapping) {
+    if (!connected) return '正在重新连接，已暂停控制。';
+    if (s.stack === 'failed') return '启动失败，请检查导航日志及传感器。';
+    if (s.stack === 'deactivating') return '正在停止导航并写入数据库，请稍候。';
+    if (!active) {
+        if (mapping) return '启动后创建独立地图，可在已建区域导航，停稳后可随时保存。';
+        if (!s.selected) return '请在地图管理中选用已有地图，或切换到边建图边导航。';
+        return '启动后将使用 RTAB-Map 自动定位，定位偏差时可手动设置初始位姿。';
+    }
+    if (s.busy) return '任务执行中，请保持现场安全。';
+    if (!s.live) return '等待 RTAB-Map 发布实时栅格地图。';
+    if (mapping && !s.tracking) return '等待建图数据与机器人位姿。';
+    if (!mapping && !s.matched) return '等待 RTAB-Map 匹配，可手动设置初始位姿。';
+    if (!s.allowed) return '等待速度桥在线并允许导航。';
+    if (!s.canGoal) return '等待 Nav2、点云和局部代价地图就绪。';
+    return mapping
+        ? '正在建图，可在已知空闲区域设置目标，停稳后可保存地图。'
+        : '定位成功，可在地图中设置导航目标。';
+}
+
 function update() {
     const s = state,
         running = s.stack === 'active',
-        active = running || s.external;
-    const m = s.layers?.map || s.layers?.preview;
+        active = running || s.external || ['activating', 'deactivating'].includes(s.stack);
+    if (active) navMode = s.mode || 'localization';
+    const mapping = navMode === 'mapping';
+    const m = s.layers?.map || (!mapping && s.layers?.preview);
+    $('localization').disabled = $('slam').disabled = !idle();
+    $('localization').setAttribute('aria-pressed', !mapping);
+    $('slam').setAttribute('aria-pressed', mapping);
+    const name = mapping ? s.working || '新建地图' : s.selected || '未选择地图';
+    $('sessionName').textContent = $('sessionName').title = name;
+    $('emptyTitle').textContent = mapping && !active ? '新建地图' : '等待栅格地图';
+    $('emptyHint').textContent = mapping
+        ? '启动后将在这里显示实时建图结果'
+        : '暂无预览，请检查地图或启动导航服务';
     $('connection').className = connected ? 'good' : 'bad';
     $('connection').textContent = connected ? '服务在线' : '连接中断';
     $('badge').textContent = !connected
@@ -396,7 +432,7 @@ function update() {
                 ? '运行中'
                 : '待启动';
     $('badge').className = 'pill ' + (!connected || s.stack === 'failed' ? 'bad' : active ? 'good' : '');
-    $('mapName').textContent = s.live && !running ? '/map' : s.selected || '等待地图';
+    $('mapName').textContent = s.live && !running && !mapping ? '/map' : name;
     $('mapInfo').textContent = m ? m.w + ' × ' + m.h + ' · ' + +m.res.toFixed(4) + ' m/格' : '无栅格数据';
     $('source').textContent =
         connected && s.live ? '实时地图' : !connected ? '缓存' : m ? '离线预览' : '离线';
@@ -414,35 +450,23 @@ function update() {
               ? '外部导航已接入'
               : '启动导航服务';
     if ($('start').textContent !== button) $('start').innerHTML = icon(running ? 'stop' : 'play') + button;
-    $('start').disabled =
-        !connected || s.busy || external || !['active', 'inactive', 'failed'].includes(s.stack);
-    $('initial').disabled = !connected || !s.canInit;
-    $('goal').disabled = !connected || !s.canGoal;
+    $('start').disabled = running ? !connected || s.busy : !idle() || (!mapping && !s.selected);
+    $('initial').hidden = mapping;
+    $('initial').disabled = mapping || !connected || !s.canInit;
+    $('save').hidden = !mapping;
+    $('save').disabled = !connected || !running || !mapping || !s.tracking || s.busy;
+    $('goal').disabled = !connected || !s.canGoal || ['activating', 'deactivating'].includes(s.stack);
     $('follow').disabled = !connected || !s.robot;
     if (mode && (!connected || $(mode).disabled)) setMode('');
-
-    $('hint').textContent = !connected
-        ? '正在重新连接，已暂停控制。'
-        : s.stack === 'failed'
-          ? '启动失败，请检查导航日志及传感器。'
-          : !active
-            ? '启动后将使用 RTAB-Map 自动定位，定位偏差时可手动设置初始位姿。'
-            : !s.live
-              ? '等待 RTAB-Map 发布实时栅格地图。'
-              : !s.matched
-                ? '等待 RTAB-Map 匹配，可手动设置初始位姿。'
-                : s.busy
-                  ? '任务执行中，请保持现场安全。'
-                  : !s.allowed
-                    ? '定位成功，等待速度桥在线并允许导航。'
-                    : !s.canGoal
-                      ? '等待 Nav2、点云和局部代价地图就绪。'
-                      : '定位成功，可在地图中设置导航目标。';
+    $('hint').textContent = hint(s, active, mapping);
     const pose = connected && s.live && s.robot;
     $('px').textContent = pose ? pose[0].toFixed(2) : '—';
     $('py').textContent = pose ? pose[1].toFixed(2) : '—';
     $('pa').textContent = pose ? (pose[2] / radians).toFixed(1) : '—';
-    status('loc', connected && s.matched, '已匹配', connected && s.info ? '匹配中' : '未连接');
+    $('locLabel').textContent = mapping ? 'RTAB-Map 建图' : 'RTAB-Map 定位';
+    if (mapping)
+        status('loc', connected && s.tracking, '建图中', connected && s.info ? '初始化中' : '未连接');
+    else status('loc', connected && s.matched, '已匹配', connected && s.info ? '匹配中' : '未连接');
     status('tf', connected && s.odom && s.robot, '正常');
     status('cloud', connected && s.cloud, (s.layers?.cloud?.count || 0) + ' 点');
     status('nav2', connected && s.nav, '已连接');
@@ -492,7 +516,7 @@ function update() {
 
 async function request(path, options) {
     const response = await fetch('/api/' + path, {
-        signal: AbortSignal.timeout(options ? 60000 : 3000),
+        signal: AbortSignal.timeout(path === 'save' ? 150000 : options ? 60000 : 3000),
         ...options,
     });
     bytes += Number(response.headers.get('content-length')) || 0;
@@ -536,6 +560,7 @@ async function poll() {
         }
         const response = await request('state');
         if (!response.ok) throw Error();
+        const previous = state.layers?.map;
         state = await response.json();
         connected = true;
         update();
@@ -551,12 +576,14 @@ async function poll() {
                 .filter(([name]) => visible(name === 'preview' ? 'map' : name))
                 .map(([name, item]) => fetchLayer(name, item))
         );
-        const id = (state.live ? 'live' : 'preview') + state.selected;
+        const id = (state.live ? 'live' : 'preview') + (state.working || state.selected);
+        const resized = meta.map && ['w', 'h', 'x', 'y', 'res'].some((k) => meta.map[k] !== previous?.[k]);
         if (mapId !== id) {
             setMode('');
             mapId = id;
             fit();
-        } else draw();
+        } else if (resized && autoFit && !pointer && !mode) fit();
+        else draw();
         delay = state.live || state.busy ? 245 : 1100;
     } catch {
         connected = false;
@@ -659,22 +686,57 @@ function promptAction(title, detail, label, action, field = null, danger = false
     };
 }
 
+for (const [id, choice] of [
+    ['localization', 'localization'],
+    ['slam', 'mapping'],
+]) {
+    $(id).onclick = () => {
+        navMode = choice;
+        update();
+        draw();
+    };
+}
+
 $('start').onclick = () => {
     const stop = state.stack === 'active';
+    const params = { mode: navMode, selected: state.selected };
+    const mapping = navMode === 'mapping';
+    const detail = stop
+        ? '请确认机器人已停稳。将停止速度桥、TF、里程计、RTAB-Map 和 Nav2。' +
+          (mapping ? '本次工作地图将保留在地图列表中。' : '')
+        : (mapping
+              ? '将创建独立地图并启动 RTAB-Map 建图'
+              : '将加载 ' + state.selected + '.db 并启动 RTAB-Map 自动定位') +
+          '，同时启动速度桥、TF、里程计和 Nav2。请确认机器人静止，传感器已连接，现场安全。';
     promptAction(
         stop ? '停止导航服务' : '启动导航服务',
-        stop
-            ? '将停止本服务启动的速度桥、TF、里程计、RTAB-Map 和 Nav2。请确认机器人已停稳。'
-            : '使用 ' +
-                  state.selected +
-                  '.db 启动速度桥、TF、里程计、RTAB-Map 自动定位和 Nav2。请确认机器人静止，传感器已连接，现场安全。',
+        detail,
         stop ? '确认停止' : '确认启动',
         async () => {
-            await api(stop ? 'stop' : 'start');
+            await api(stop ? 'stop' : 'start', stop ? {} : params);
             toast(stop ? '已请求停止导航服务' : '已请求启动，请等待节点就绪');
         },
         null,
         stop
+    );
+};
+
+$('save').onclick = () => {
+    const working = state.working;
+    const stamp = new Date()
+        .toLocaleString('sv-SE')
+        .replaceAll('-', '')
+        .replaceAll(':', '')
+        .replace(' ', '_');
+    promptAction(
+        '保存地图',
+        '保存当前 RTAB-Map 数据库和栅格。建图会短暂停顿，保存后自动继续。请保持机器人静止。',
+        '确认保存',
+        async (name) => {
+            await api('save', { name, working });
+            toast('地图已保存，可在地图管理中查看 ' + name);
+        },
+        { placeholder: '地图名称，不含 .db 后缀', value: '地图_' + stamp }
     );
 };
 for (const name of ['goal', 'initial']) {
@@ -739,7 +801,7 @@ async function preview(name) {
         cleanup = () => URL.revokeObjectURL(img.src);
         const row = element('div', null, 'row');
         row.append(
-            button('返回地图管理', maps, 'outline'),
+            button('返回地图管理', () => maps(), 'outline'),
             button('导出 PNG', () => save(blob, name + '.png'), 'primary')
         );
         content.append(img, row);
@@ -748,84 +810,109 @@ async function preview(name) {
     }
 }
 
-function changeMap(action, name, title) {
+function changeMap(action, file, title) {
+    const { name, revision, trash } = file;
     const desc = {
         select: '将用于下次启动导航。当前不会启动导航服务。',
         backup: '将创建一致的完整数据库副本。请输入新名称，可使用中文、字母、数字、短横线或下划线。',
         rename: '请输入新的地图名称。',
         archive: '移入回收站后仍可恢复，文件将继续占用磁盘。',
         restore: '将从回收站恢复此地图。',
+        purge: '将从回收站永久删除此数据库，无法恢复。',
     };
     promptAction(
         title,
         name + '.db · ' + desc[action],
-        title,
+        action === 'archive' ? '移入回收站' : action === 'purge' ? '确认永久删除' : title,
         async (dest) => {
-            await api('map', { action, name, dest });
-            await maps();
+            await api('map', { action, name, dest, revision });
+            if (action === 'select') {
+                navMode = 'localization';
+                return;
+            }
+            await maps(trash);
         },
         ['backup', 'rename'].includes(action)
             ? { placeholder: '地图名称，不含 .db 后缀', value: action === 'backup' ? name + '_copy' : name }
             : null,
-        action === 'archive'
+        action === 'archive' || action === 'purge'
     );
 }
 
-async function maps() {
+async function maps(trash = false) {
     try {
         const { files, selected, available } = await api('maps');
         popup('地图管理', true);
+        const tabs = element('div', null, 'toolbar mapTabs');
+        for (const [isTrash, label] of [
+            [false, '地图列表'],
+            [true, '回收站'],
+        ]) {
+            const count = files.filter((f) => f.trash === isTrash).length;
+            const tab = button(
+                label + ' (' + count + ')',
+                () => maps(isTrash),
+                isTrash === trash ? 'selected' : ''
+            );
+            tab.setAttribute('aria-pressed', isTrash === trash);
+            tabs.append(tab);
+        }
         content.append(
+            tabs,
             element(
                 'p',
-                'RTAB-Map 数据库 · 可用空间 ' +
+                '可用空间 ' +
                     (available / 1073741824).toFixed(1) +
-                    ' GB。停止导航后可切换或整理地图。'
+                    ' GB · ' +
+                    (trash
+                        ? '回收站不会自动清空。永久删除后无法恢复。'
+                        : '停止导航后可选用、重命名或删除地图。删除的地图可在回收站恢复。')
             )
         );
-        if (!files.length)
-            content.append(element('p', '请将 RTAB-Map 数据库放入 ~/.ros/g1_web/maps/ 目录。'));
-        for (const file of files.sort((a, b) => a.trash - b.trash)) {
+        const entries = files.filter((f) => f.trash === trash).sort((a, b) => b.time - a.time);
+        if (!entries.length)
+            content.append(element('p', trash ? '回收站为空' : '暂无地图，可选择边建图边导航创建地图。'));
+        for (const file of entries) {
             const row = element('div', null, 'row entry'),
                 info = element('div'),
                 actions = element('div', null, 'toolbar');
             const name = file.name,
-                current = name === selected && !file.trash;
+                current = name === selected && !trash,
+                working = name === state.working && !trash;
             info.append(element('b', name));
-            if (current || file.trash)
-                info.append(element('span', current ? '已选' : '回收站', current ? 'pill good' : 'pill'));
+            if (current || working) info.append(element('span', current ? '已选' : '建图中', 'pill good'));
             info.append(
                 element(
                     'small',
                     [
-                        file.nodes ? file.nodes + ' 节点' : '无效数据库',
+                        working ? '实时写入' : file.nodes ? file.nodes + ' 节点' : '无效数据库',
                         size(file.bytes),
                         time(file.time),
                     ].join(' · ')
                 )
             );
-            if (file.dictionary === false)
+            if (!working && file.dictionary === false)
                 info.append(element('small', '缺少视觉词，自动定位可能失败', 'bad'));
             const add = (action, label) => {
                 const item = button(
                     label,
-                    () => changeMap(action, name, label),
-                    action === 'archive' ? 'warn' : ''
+                    () => changeMap(action, file, label),
+                    ['archive', 'purge'].includes(action) ? 'warn' : ''
                 );
                 item.disabled =
-                    (action !== 'backup' && (state.external || state.stack === 'active')) ||
+                    (action !== 'backup' && !idle()) ||
                     (!file.nodes && ['select', 'backup'].includes(action));
                 actions.append(item);
             };
-            if (file.trash) add('restore', '恢复');
-            else {
+            if (trash) {
+                add('restore', '恢复');
+                add('purge', '永久删除');
+            } else if (!working) {
                 actions.append(button('预览', () => preview(name)));
                 if (!current) add('select', '选用');
                 add('backup', '备份');
-                if (!file.builtin && !current) {
-                    add('rename', '重命名');
-                    add('archive', '移入回收站');
-                }
+                if (!file.builtin && !current) add('rename', '重命名');
+                add('archive', '删除');
             }
             row.append(info, actions);
             content.append(row);
@@ -927,6 +1014,6 @@ async function logs() {
         failure(error);
     }
 }
-$('maps').onclick = maps;
+$('maps').onclick = () => maps();
 $('logs').onclick = logs;
 poll();

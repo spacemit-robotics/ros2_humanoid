@@ -13,6 +13,7 @@
   <depend>nav_msgs</depend>
   <depend>rclcpp</depend>
   <depend>std_msgs</depend>
+  <depend>std_srvs</depend>
   <depend>tf2</depend>
   <depend>tf2_ros</depend>
   <build_depend>libzmq3-dev</build_depend>
@@ -38,6 +39,7 @@
   <exec_depend>launch_ros</exec_depend>
   <exec_depend>imu_complementary_filter</exec_depend>
   <exec_depend>nav2_bringup</exec_depend>
+  <exec_depend>nav2_common</exec_depend>
   <exec_depend>nav2_navfn_planner</exec_depend>
   <exec_depend>nav2_regulated_pure_pursuit_controller</exec_depend>
   <exec_depend>rtabmap_odom</exec_depend>

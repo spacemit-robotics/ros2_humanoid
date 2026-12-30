@@ -4,6 +4,7 @@
 #define STORAGE_HPP
 
 #include <filesystem>  // NOLINT(build/c++17): the SDK uses C++17.
+#include <functional>
 #include <mutex>
 #include <string>
 #include "grid.hpp"
@@ -31,8 +32,13 @@ public:
     std::string Selected() const;
     Json List() const;
     Grid Preview(const std::string& name) const;
-    void Change(const std::string& op, const std::string& name, const std::string& dest);
-    void CheckSelected() const;
+    void Change(const std::string& op, const std::string& name, const std::string& dest,
+        const std::string& revision);
+    std::string Prepare(const std::string& mode);
+    std::string MappingName() const;
+    void Save(const std::string& working, const std::string& dest, const Grid& grid,
+        const std::function<void()>& backup);
+    void Purge(const std::string& name, const std::string& revision);
 
 private:
     fs::path root_;

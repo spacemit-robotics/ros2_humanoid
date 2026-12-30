@@ -1,5 +1,5 @@
 [Unit]
-Description=G1 RTAB-Map localization and Nav2
+Description=G1 RTAB-Map mapping or localization with Nav2
 After=g1-web.service
 PartOf=g1-web.service
 
@@ -10,7 +10,7 @@ Environment=ROS_DOMAIN_ID=73
 Environment=FASTRTPS_DEFAULT_PROFILES_FILE=%h/spacemit_robot/application/ros2/humanoid/config/g1/g1_fastdds.xml
 Environment=PYTHONUNBUFFERED=1
 ExecStart=/bin/bash %h/spacemit_robot/output/staging/share/humanoid/web/g1/systemd/navigation.sh
-KillMode=control-group
-KillSignal=SIGINT
+KillMode=mixed
+KillSignal=SIGTERM
 TimeoutStopSec=45
 Restart=no

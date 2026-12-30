@@ -24,6 +24,11 @@
             <symbol id="i-folder" viewBox="0 0 24 24">
                 <path d="M2 7V5q0-2 2-2h5l3 3h8q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V7Zm0 2h20" />
             </symbol>
+            <symbol id="i-save" viewBox="0 0 24 24">
+                <path
+                    d="M4 3h12l5 5v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1ZM8 3v6h7V3M7 21v-7h10v7"
+                />
+            </symbol>
             <symbol id="i-log" viewBox="0 0 24 24">
                 <rect x="4" y="3" width="16" height="18" rx="2" />
                 <path d="M8 8h8M8 12h8M8 16h4" />
@@ -87,9 +92,6 @@
             </nav>
             <div class="actions">
                 <span id="connection"><i></i>连接中</span>
-                <button id="maps" title="地图管理">
-                    <svg><use href="#i-folder" /></svg><span>地图管理</span>
-                </button>
                 <button id="logs" title="运行日志">
                     <svg><use href="#i-log" /></svg><span>运行日志</span>
                 </button>
@@ -102,6 +104,15 @@
                         <h1>导航控制</h1>
                         <span id="badge" class="pill">连接中</span>
                     </div>
+                    <div class="modes" role="group" aria-label="导航模式">
+                        <button id="localization" aria-pressed="true" disabled>加载已有地图</button>
+                        <button id="slam" aria-pressed="false" disabled>边建图边导航</button>
+                    </div>
+                    <div class="row library">
+                        <svg><use href="#i-folder" /></svg>
+                        <span id="sessionName">等待地图</span>
+                        <button id="maps">地图管理</button>
+                    </div>
                     <button class="primary full" id="start" disabled>
                         <svg><use href="#i-play" /></svg>启动导航服务
                     </button>
@@ -109,6 +120,9 @@
                     <div class="pair">
                         <button class="outline" id="initial" disabled>
                             <svg><use href="#i-locate" /></svg>初始定位
+                        </button>
+                        <button class="outline" id="save" disabled hidden>
+                            <svg><use href="#i-save" /></svg>保存地图
                         </button>
                         <button class="outline" id="goal" disabled>
                             <svg><use href="#i-pin" /></svg>设置目标
@@ -161,7 +175,7 @@
                 <section class="status">
                     <h2>运行状态</h2>
                     <dl>
-                        <dt>RTAB-Map 定位</dt>
+                        <dt id="locLabel">RTAB-Map 定位</dt>
                         <dd id="loc">—</dd>
                         <dt>里程计 / TF</dt>
                         <dd id="tf">—</dd>
@@ -215,8 +229,8 @@
                     </div>
                 </div>
                 <div id="empty" hidden>
-                    <svg><use href="#i-map" /></svg
-                    ><strong>等待栅格地图</strong>暂无预览，请检查地图或启动导航服务
+                    <svg><use href="#i-map" /></svg><strong id="emptyTitle">等待栅格地图</strong
+                    ><span id="emptyHint">暂无预览，请检查地图或启动导航服务</span>
                 </div>
                 <div id="guidance" hidden></div>
                 <div id="controls">
