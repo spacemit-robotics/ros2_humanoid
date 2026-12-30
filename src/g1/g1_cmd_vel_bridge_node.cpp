@@ -4,6 +4,7 @@
  * @file g1_cmd_vel_bridge_node.cpp
  * @brief Forward ROS velocities through the same operator client as hmi_tui.
  */
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -30,6 +31,7 @@ public:
     G1CmdVelBridge() : Node("g1_cmd_vel_bridge") {
         const auto topic = declare_parameter<std::string>("cmd_vel_topic", "/cmd_vel");
         min_angular_velocity_ = declare_parameter<double>("min_angular_velocity", 0.3);
+        min_in_place_angular_velocity_ = declare_parameter<double>("min_in_place_angular_velocity", 0.0);
         timeout_s_ = declare_parameter<double>("cmd_vel_timeout_s", 0.2);
         release_timeout_s_ = declare_parameter<double>("control_release_timeout_s", 5.0);
         const auto rate = declare_parameter<double>("publish_rate_hz", 10.0);
@@ -37,6 +39,9 @@ public:
         const auto socket_timeout = declare_parameter<int64_t>("socket_timeout_ms", 300);
         if (!std::isfinite(min_angular_velocity_) || min_angular_velocity_ < 0.0) {
             throw std::invalid_argument("min_angular_velocity must be finite and nonnegative");
+        }
+        if (!std::isfinite(min_in_place_angular_velocity_) || min_in_place_angular_velocity_ < 0.0) {
+            throw std::invalid_argument("min_in_place_angular_velocity must be finite and nonnegative");
         }
         if (!std::isfinite(timeout_s_) || timeout_s_ <= 0.0 || !std::isfinite(rate) || rate < 1.0 || rate > 50.0 ||
             ttl < 50 || ttl > 1000 || 1000.0 / rate >= ttl || socket_timeout < 100 || socket_timeout > 10000) {
@@ -111,8 +116,11 @@ private:
         }
         if (Releasing(status) || inhibited_ || !access.revision) return;
         target_ = {message.linear.x, message.linear.y, message.angular.z};
-        if (target_.wz != 0.0 && std::abs(target_.wz) < min_angular_velocity_) {
-            target_.wz = std::copysign(min_angular_velocity_, target_.wz);
+        // Apply the extra turn floor only to pure rotation, never to steering while walking.
+        const double min_wz = target_.vx == 0.0 && target_.vy == 0.0
+            ? std::max(min_angular_velocity_, min_in_place_angular_velocity_) : min_angular_velocity_;
+        if (target_.wz != 0.0 && std::abs(target_.wz) < min_wz) {
+            target_.wz = std::copysign(min_wz, target_.wz);
         }
         revision_ = access.revision;
         last_command_ = now;
@@ -245,6 +253,7 @@ private:
     bool release_pending_ = false;
     double timeout_s_ = 0.2;
     double min_angular_velocity_ = 0.3;
+    double min_in_place_angular_velocity_ = 0.0;
     double release_timeout_s_ = 5.0;
     int velocity_ttl_ms_ = 300;
     int socket_timeout_ms_ = 300;

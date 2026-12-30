@@ -15,7 +15,9 @@ import rclpy
 from std_msgs.msg import String
 
 
-@pytest.mark.parametrize("scenario", ["handover", "single_zero", "invalid_input", "silent_resume"])
+@pytest.mark.parametrize("scenario", [
+    "handover", "single_zero", "invalid_input", "silent_resume", "in_place_turn", "default_turn",
+])
 def test_handover(tmp_path, monkeypatch, scenario):
     monkeypatch.setenv("ROS_LOCALHOST_ONLY", "1")
     asyncio.run(exercise(tmp_path, scenario))
@@ -71,19 +73,21 @@ async def exercise(tmp_path, scenario):
     reports = []
     node.create_subscription(String, f"{namespace}/g1_cmd_vel_bridge/status", lambda m: reports.append(m.data), 1)
 
-    def send(value):
+    def send(value, vy=0., wz=0.):
         cmd = Twist()
         cmd.linear.x = value
+        cmd.linear.y = vy
+        cmd.angular.z = wz
         pub.publish(cmd)
 
-    async def publish(value, duration, until=None, *, send_status=True):
+    async def publish(value, duration, until=None, *, send_status=True, vy=0., wz=0.):
         deadline = time.monotonic() + duration
         while time.monotonic() < deadline:
             if send_status:
                 for ws in list(clients):
                     await ws.send_json(dict(v=1, event="status", data=status))
             if value is not None:
-                send(value)
+                send(value, vy, wz)
             rclpy.spin_once(node, timeout_sec=0.)
             await asyncio.sleep(.03)
             if until and until():
@@ -91,14 +95,30 @@ async def exercise(tmp_path, scenario):
         assert until is None, (requests, reports[-3:])
 
     rate = 5.0 if scenario == "single_zero" else 10.0
+    turn_args = []
+    if scenario == "in_place_turn":
+        turn_args = ["-p", "min_angular_velocity:=0.0", "-p", "min_in_place_angular_velocity:=0.3"]
     process = await asyncio.create_subprocess_exec(
         os.environ["G1_CMD_VEL_EXECUTABLE"], "--ros-args", "-p", f"connection_file:={connection}",
         "-r", f"__ns:={namespace}", "-p", f"cmd_vel_topic:={topic}", "-p", "control_release_timeout_s:=5.0",
-        "-p", f"publish_rate_hz:={rate}")
+        "-p", f"publish_rate_hz:={rate}", *turn_args)
     try:
         await publish(0., 5, lambda: clients and pub.get_subscription_count() == 1 and requests)
         await publish(0., .4)
         assert requests == [("hello", {"token": "bridge-test", "name": "g1_ros_cmd_vel"})]
+        if scenario in ("in_place_turn", "default_turn"):
+            steering = .08 if scenario == "in_place_turn" else .3
+            for vx, vy, wz, expected in [
+                (0., 0., .06, .3), (0., 0., -.1, -.3), (0., 0., .6, .6),
+                (.5, 0., .08, steering), (0., .1, -.08, -steering), (.5, 0., 0., 0.),
+            ]:
+                requests.clear()
+                target = ("velocity", dict(vx=vx, vy=vy, wz=expected, valid_for_ms=300))
+                await publish(vx, 2, lambda: target in requests, vy=vy, wz=wz)
+            requests.clear()
+            await publish(0., 2, lambda: ("release", {}) in requests)
+            assert ("velocity", dict(vx=0., vy=0., wz=0., valid_for_ms=300)) in requests
+            return
         moving = ("velocity", dict(vx=.1, vy=0., wz=0., valid_for_ms=300))
         if scenario == "silent_resume":
             access.update(navigation_paused=True, revision=2)
