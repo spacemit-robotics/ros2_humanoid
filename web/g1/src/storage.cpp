@@ -1,0 +1,246 @@
+// Copyright (C) 2026 SpacemiT (Hangzhou) Technology Co. Ltd.
+// SPDX-License-Identifier: Apache-2.0
+#include "storage.hpp"
+
+#include <sqlite3.h>
+#include <sys/stat.h>
+#include <zlib.h>
+#include <chrono>
+#include <cstring>
+#include <fstream>
+#include <iostream>
+#include <memory>
+
+namespace g1_web {
+namespace {
+constexpr int kHistory = 5;
+constexpr char kDefault[] = "g1_rgbd_map";
+using Connection = std::unique_ptr<sqlite3, decltype(&sqlite3_close)>;
+using Statement = std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)>;
+
+Connection Open(const fs::path& path, int mode = SQLITE_OPEN_READONLY) {
+    sqlite3* db = nullptr;
+    int rc = sqlite3_open_v2(path.c_str(), &db, mode, nullptr);
+    Connection conn(db, sqlite3_close);
+    if (rc != SQLITE_OK) throw Invalid("无法打开地图数据库");
+    sqlite3_busy_timeout(db, 1000);
+    return conn;
+}
+
+Statement Query(sqlite3* db, const char* sql) {
+    sqlite3_stmt* raw = nullptr;
+    int rc = sqlite3_prepare_v2(db, sql, -1, &raw, nullptr);
+    Statement stmt(raw, sqlite3_finalize);
+    if (rc != SQLITE_OK || sqlite3_step(raw) != SQLITE_ROW) throw Invalid("无效的 RTAB-Map 数据库");
+    return stmt;
+}
+
+int Nodes(const fs::path& path) {
+    auto db = Open(path);
+    auto stmt = Query(db.get(), "SELECT count(*) FROM Node WHERE id>0 AND EXISTS(SELECT 1 FROM Admin)");
+    int nodes = sqlite3_column_int(stmt.get(), 0);
+    if (!nodes) throw Invalid("地图没有可用节点");
+    return nodes;
+}
+
+Json Metadata(const fs::path& path) {
+    struct stat info {};
+    if (stat(path.c_str(), &info) != 0) throw Invalid("无法读取文件信息");
+    return {{"bytes", info.st_size}, {"time", info.st_mtime}};
+}
+
+void Backup(const fs::path& source, const fs::path& target) {
+    if (fs::space(target.parent_path()).available < fs::file_size(source) + 256 * 1024 * 1024)
+        throw Invalid("磁盘空间不足");
+    auto from = Open(source);
+    auto to = Open(target, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
+    auto backup = sqlite3_backup_init(to.get(), "main", from.get(), "main");
+    if (!backup) throw Invalid("无法创建备份");
+    int rc = sqlite3_backup_step(backup, -1);
+    int finish = sqlite3_backup_finish(backup);
+    if (rc != SQLITE_DONE || finish != SQLITE_OK) throw Invalid("备份未完成，请检查磁盘和数据库占用");
+}
+
+bool ValidName(const std::string& name) {
+    if (name.empty() || name.size() > 80) return false;
+    for (unsigned char c : name) {
+        if (!(std::isalnum(c) || c == '-' || c == '_' || c >= 128)) return false;
+    }
+    return true;
+}
+}  // namespace
+
+Log::Log(const fs::path& root) : root_(root / "logs") {
+    fs::create_directories(root_);
+}
+
+fs::path Log::Path(int index) const {
+    if (index < 0 || index > kHistory) throw Invalid("日志编号错误");
+    return root_ / ("navigation-" + std::to_string(index) + ".jsonl");
+}
+
+void Log::Write(const std::string& message, const std::string& level) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    try {
+        if (fs::exists(Path(0)) && fs::file_size(Path(0)) >= 512 * 1024) {
+            for (int i = kHistory; i > 0; --i) {
+                if (fs::exists(Path(i - 1))) fs::rename(Path(i - 1), Path(i));
+            }
+        }
+        Json record{{"time", std::time(nullptr)}, {"level", level}, {"message", message}};
+        auto line = record.dump(-1, ' ', false, Json::error_handler_t::replace);
+        std::clog << line << std::endl;
+        std::ofstream stream(Path(0), std::ios::app);
+        if (!(stream << line << std::endl)) std::cerr << "Cannot write G1 log" << std::endl;
+    } catch (const std::exception& error) {
+        std::cerr << "G1 log: " << error.what() << std::endl;
+    }
+}
+
+Json Log::List() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    Json files = Json::array();
+    for (int i = 0; i <= kHistory; ++i) {
+        if (!fs::exists(Path(i))) continue;
+        Json entry = Metadata(Path(i));
+        entry["id"] = i;
+        files.push_back(entry);
+    }
+    return files;
+}
+
+std::string Log::Read(int index) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::ifstream file(Path(index));
+    if (!file) throw Invalid("日志文件不存在");
+    return {std::istreambuf_iterator<char>(file), {}};
+}
+
+void Log::ClearHistory() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (int i = 1; i <= kHistory; ++i) fs::remove(Path(i));
+}
+
+Library::Library(const fs::path& root) : root_(root) {
+    fs::create_directories(root / "maps");
+    fs::create_directories(root / "trash");
+}
+
+fs::path Library::Path(const std::string& name, bool trash) const {
+    if (!ValidName(name) || (trash && name == kDefault)) throw Invalid("地图名称仅支持文字、数字、短横线和下划线");
+    fs::path dir = name == kDefault ? root_.parent_path() : root_ / (trash ? "trash" : "maps");
+    auto path = dir / (name + ".db");
+    if (fs::is_symlink(path)) throw Invalid("不支持地图软链接");
+    return path;
+}
+
+std::string Library::Selected() const {
+    std::string name;
+    if (!std::getline(std::ifstream(root_ / "selected"), name)) return kDefault;
+    if (!ValidName(name)) throw Invalid("地图选择文件无效");
+    return name;
+}
+
+void Library::CheckSelected() const {
+    Nodes(Path(Selected()));
+}
+
+Json Library::List() const {
+    Json files = Json::array();
+    auto add = [&](const std::string& name, bool trash) {
+        if (!ValidName(name) || (trash && name == kDefault)) return;
+        auto path = Path(name, trash);
+        if (!fs::is_regular_file(path)) return;
+        Json entry = Metadata(path);
+        entry.update({{"name", name}, {"trash", trash}, {"builtin", name == kDefault}});
+        try {
+            entry["nodes"] = Nodes(path);
+        } catch (const Invalid&) {
+            entry["nodes"] = 0;
+        }
+        if (entry["nodes"] != 0) {
+            try {
+                auto db = Open(path);
+                auto stmt = Query(db.get(), "SELECT EXISTS(SELECT 1 FROM Word)");
+                entry["dictionary"] = sqlite3_column_int(stmt.get(), 0) != 0;
+            } catch (const Invalid&) {
+                entry["dictionary"] = nullptr;
+            }
+        }
+        files.push_back(entry);
+    };
+    add(kDefault, false);
+    for (bool trash : {false, true}) {
+        for (auto& file : fs::directory_iterator(root_ / (trash ? "trash" : "maps"))) {
+            if (file.is_symlink() || file.path().extension() != ".db" || file.path().stem() == kDefault) continue;
+            add(file.path().stem(), trash);
+        }
+    }
+    return {{"selected", Selected()}, {"files", files}, {"available", fs::space(root_).available}};
+}
+
+Grid Library::Preview(const std::string& name) const {
+    auto db = Open(Path(name));
+    auto stmt = Query(db.get(), "SELECT opt_map,opt_map_x_min,opt_map_y_min,opt_map_resolution FROM Admin");
+    auto raw = stmt.get();
+    int length = sqlite3_column_bytes(raw, 0);
+    auto data = static_cast<const Bytef*>(sqlite3_column_blob(raw, 0));
+    if (!data || length <= 12) throw Invalid("数据库未保存二维栅格预览");
+    // RTAB-Map 0.22 compressData appends rows, columns and OpenCV type after zlib data.
+    uint32_t shape[3];
+    std::memcpy(shape, data + length - 12, 12);
+    Grid grid;
+    grid.height = shape[0];
+    grid.width = shape[1];
+    grid.x = sqlite3_column_double(raw, 1);
+    grid.y = sqlite3_column_double(raw, 2);
+    grid.resolution = sqlite3_column_double(raw, 3);
+    if (shape[2] != 1 || !grid.ValidSize()) throw Invalid("不支持该地图的栅格格式");
+    uLongf size = size_t(grid.width) * grid.height;
+    grid.cells.resize(size);
+    if (uncompress(reinterpret_cast<Bytef*>(grid.cells.data()), &size, data, length - 12) != Z_OK ||
+        size != grid.cells.size())
+        throw Invalid("地图栅格解压失败");
+    return grid;
+}
+
+void Library::Change(const std::string& op, const std::string& name, const std::string& dest) {
+    auto source = Path(name, op == "restore");
+    if (!fs::is_regular_file(source)) throw Invalid("地图不存在");
+    if (op == "select") {
+        Nodes(source);
+        auto temp = root_ / "selected.tmp";
+        std::ofstream file(temp);
+        file << name << '\n';
+        file.close();
+        if (!file) throw Invalid("保存地图选择失败");
+        fs::rename(temp, root_ / "selected");
+        return;
+    }
+    if (op != "backup" && (name == kDefault || name == Selected())) throw Invalid("默认地图和已选地图受保护");
+    if (op != "backup" && op != "rename" && op != "archive" && op != "restore") throw Invalid("未知地图操作");
+    std::string next = (op == "backup" || op == "rename") ? dest : name;
+    auto target = Path(next, op == "archive");
+    if (next == kDefault || fs::exists(target) ||
+        ((op == "backup" || op == "rename") && fs::exists(Path(next, true))))
+        throw Invalid("名称已占用，请换一个名称");
+    if (op == "backup") {
+        Nodes(source);
+        auto temp = root_ / "maps" / ".backup.tmp";
+        fs::remove(temp);
+        try {
+            Backup(source, temp);
+            Nodes(temp);
+            fs::rename(temp, target);
+        } catch (...) {
+            fs::remove(temp);
+            throw;
+        }
+    } else {
+        for (auto suffix : {"-wal", "-journal", "-shm"}) {
+            if (fs::exists(source.string() + suffix)) throw Invalid("数据库仍在使用中");
+        }
+        fs::rename(source, target);
+    }
+}
+}  // namespace g1_web

@@ -158,6 +158,8 @@ ament_target_dependencies(fastlio_odom_converter_node
   tf2_ros
 )
 
+add_subdirectory(web/g1)
+
 install(TARGETS g1_cmd_vel_bridge_node humanoid_nav_rl_bridge_node humanoid_cmd_vel_hmi_node
   humanoid_head_tf_node g1_body_tf_node tf_to_odom_node fastlio_odom_converter_node
   DESTINATION lib/${PROJECT_NAME}
@@ -200,6 +202,10 @@ install(FILES scripts/linglong/ZMQ_ACTIONS.md
 
 if(BUILD_TESTING)
   find_package(ament_cmake_pytest REQUIRED)
+  ament_add_pytest_test(g1_web web/g1/tests/test_console.py
+    TIMEOUT 80
+    ENV "G1_WEB_EXECUTABLE=$<TARGET_FILE:g1_navigation_web>" "ROS_LOCALHOST_ONLY=1"
+  )
   ament_add_pytest_test(fastlio_odom_converter tests/g1/test_fastlio_odom_converter.py
     TIMEOUT 40
     ENV "FASTLIO_ODOM_EXECUTABLE=$<TARGET_FILE:fastlio_odom_converter_node>"

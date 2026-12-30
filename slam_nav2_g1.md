@@ -163,6 +163,10 @@ ros2 launch visualization display_g1_rgbd_2d.launch.py
 
 ## 导航
 
+可通过 [G1 Web 控制台](web/g1/README.md) 管理地图、启动定位与 Nav2、选点导航和查看运行日志。
+使用控制台托管启动时，保留相机服务，不要同时在终端重复启动速度桥、固定 TF、里程计、定位和 Nav2。
+已分步启动的 ROS 节点也可以直接接入控制台。
+
 相机、tf、里程计一致
 
 可以使用如下的 localization 模式，或者使用上面的 slam 模式动态建图导航

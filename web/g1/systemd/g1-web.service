@@ -1,0 +1,21 @@
+[Unit]
+Description=G1 LAN navigation console
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=%h/spacemit_robot
+Environment=ROS_DOMAIN_ID=73
+Environment=FASTRTPS_DEFAULT_PROFILES_FILE=%h/spacemit_robot/application/ros2/humanoid/config/g1/g1_fastdds.xml
+Environment=G1_WEB_MANAGED=1
+Environment=G1_WEB_PORT=38761
+ExecStart=/bin/bash -c 'source output/staging/setup.bash && exec output/staging/lib/humanoid/g1_navigation_web'
+Restart=on-failure
+RestartSec=3
+KillSignal=SIGINT
+TimeoutStopSec=15
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

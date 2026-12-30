@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="zh-CN">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+        <title>G1 导航控制台</title>
+        <link rel="stylesheet" href="/style.css" />
+        <script src="/app.js" defer></script>
+    </head>
+    <body>
+        <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+            <symbol id="i-logo" viewBox="0 0 24 24">
+                <path
+                    fill="currentColor"
+                    stroke="none"
+                    d="M11 2Q12 0 13 2L22 21Q22.5 23 20.5 22L12 17 3.5 22Q1.5 23 2 21Z"
+                />
+                <path stroke="#2864ed" d="M12 11v7" />
+            </symbol>
+            <symbol id="i-nav" viewBox="0 0 24 24"><path d="m21 3-7 18-3-8-8-3Z" /></symbol>
+            <symbol id="i-map" viewBox="0 0 24 24">
+                <path d="m3 5 6-2 6 2 6-2v16l-6 2-6-2-6 2Zm6-2v16m6 2V5" />
+            </symbol>
+            <symbol id="i-folder" viewBox="0 0 24 24">
+                <path d="M2 7V5q0-2 2-2h5l3 3h8q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V7Zm0 2h20" />
+            </symbol>
+            <symbol id="i-log" viewBox="0 0 24 24">
+                <rect x="4" y="3" width="16" height="18" rx="2" />
+                <path d="M8 8h8M8 12h8M8 16h4" />
+            </symbol>
+            <symbol id="i-play" viewBox="0 0 24 24">
+                <path
+                    d="M6 4a1 1 0 0 1 1.5-.8l13 8a1 1 0 0 1 0 1.6l-13 8A1 1 0 0 1 6 20Z"
+                    fill="currentColor"
+                    stroke="none"
+                />
+            </symbol>
+            <symbol id="i-stop" viewBox="0 0 24 24">
+                <rect x="5" y="5" width="14" height="14" rx="1" fill="currentColor" />
+            </symbol>
+            <symbol id="i-pin" viewBox="0 0 24 24">
+                <path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z" />
+                <circle cx="12" cy="10" r="2.8" />
+            </symbol>
+            <symbol id="i-locate" viewBox="0 0 24 24">
+                <circle cx="12" cy="12" r="8" />
+                <circle cx="12" cy="12" r="3" />
+                <path d="M12 1v3m0 16v3M1 12h3m16 0h3" />
+            </symbol>
+            <symbol id="i-layers" viewBox="0 0 24 24">
+                <path d="m2 7 10-5 10 5-10 5Zm0 5 10 5 10-5M2 17l10 5 10-5" />
+            </symbol>
+            <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14m-7-7v14" /></symbol>
+            <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14" /></symbol>
+            <symbol id="i-fit" viewBox="0 0 24 24"><path d="M3 9V4h5m8 0h5v5m0 6v5h-5M8 20H3v-5" /></symbol>
+            <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6" /></symbol>
+            <symbol id="i-arrow" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+            <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 2v14m-6-6 6 6 6-6M4 16v5h16v-5" /></symbol>
+            <symbol id="i-refresh" viewBox="0 0 24 24">
+                <path d="M20 10a8.5 8.5 0 1 0 0 5m0-11v6h-6" />
+            </symbol>
+            <symbol id="i-signal" viewBox="0 0 24 24">
+                <path d="M4 19v-3m5 3v-7m5 7V8m5 11V4" stroke-width="2.6" />
+            </symbol>
+            <symbol id="i-panel" viewBox="0 0 24 24">
+                <rect x="3" y="4" width="18" height="16" rx="2" />
+                <path d="M10 4v16" />
+            </symbol>
+            <symbol id="i-grid" viewBox="0 0 24 24">
+                <rect x="3" y="3" width="18" height="18" rx="2" />
+                <path d="M9 3v18m6 0V3M3 9h18M3 15h18" />
+            </symbol>
+        </svg>
+        <header>
+            <div class="brand">
+                <span
+                    ><svg><use href="#i-logo" /></svg></span
+                >G1 控制台
+            </div>
+            <nav>
+                <button id="navigation" class="active">
+                    <svg><use href="#i-nav" /></svg>导航
+                </button>
+                <button id="mapping">
+                    <svg><use href="#i-map" /></svg>建图
+                </button>
+            </nav>
+            <div class="actions">
+                <span id="connection"><i></i>连接中</span>
+                <button id="maps" title="地图管理">
+                    <svg><use href="#i-folder" /></svg><span>地图管理</span>
+                </button>
+                <button id="logs" title="运行日志">
+                    <svg><use href="#i-log" /></svg><span>运行日志</span>
+                </button>
+            </div>
+        </header>
+        <main>
+            <aside id="panel">
+                <section>
+                    <div class="row">
+                        <h1>导航控制</h1>
+                        <span id="badge" class="pill">连接中</span>
+                    </div>
+                    <button class="primary full" id="start" disabled>
+                        <svg><use href="#i-play" /></svg>启动导航服务
+                    </button>
+                    <div id="hint">等待服务连接</div>
+                    <div class="pair">
+                        <button class="outline" id="initial" disabled>
+                            <svg><use href="#i-locate" /></svg>初始定位
+                        </button>
+                        <button class="outline" id="goal" disabled>
+                            <svg><use href="#i-pin" /></svg>设置目标
+                        </button>
+                    </div>
+                    <form id="edit" hidden>
+                        <div class="row">
+                            <strong id="editTitle"></strong
+                            ><button type="button" id="discard" title="取消选点">
+                                <svg><use href="#i-close" /></svg>
+                            </button>
+                        </div>
+                        <div class="values">
+                            <label>X (m)<input id="x" type="number" step="any" required /></label>
+                            <label>Y (m)<input id="y" type="number" step="any" required /></label>
+                            <label
+                                >朝向 (°)<input
+                                    id="yaw"
+                                    type="number"
+                                    step="any"
+                                    min="-180"
+                                    max="180"
+                                    required
+                            /></label>
+                        </div>
+                        <button id="submit" class="primary full">确认</button>
+                    </form>
+                </section>
+                <section id="task" hidden>
+                    <div class="row">
+                        <h2>导航任务</h2>
+                        <b id="taskState"></b>
+                    </div>
+                    <p id="feedback"></p>
+                    <button id="cancel" class="danger full">
+                        <svg><use href="#i-stop" /></svg>取消导航
+                    </button>
+                </section>
+                <section>
+                    <div class="row">
+                        <h2>机器人位姿</h2>
+                        <code>map</code>
+                    </div>
+                    <div class="values pose">
+                        <div>X (m)<b id="px">—</b></div>
+                        <div>Y (m)<b id="py">—</b></div>
+                        <div>朝向 (°)<b id="pa">—</b></div>
+                    </div>
+                </section>
+                <section class="status">
+                    <h2>运行状态</h2>
+                    <dl>
+                        <dt>RTAB-Map 定位</dt>
+                        <dd id="loc">—</dd>
+                        <dt>里程计 / TF</dt>
+                        <dd id="tf">—</dd>
+                        <dt>障碍点云</dt>
+                        <dd id="cloud">—</dd>
+                        <dt>Nav2</dt>
+                        <dd id="nav2">—</dd>
+                        <dt>速度桥</dt>
+                        <dd id="bridge">—</dd>
+                    </dl>
+                </section>
+                <footer>
+                    <svg><use href="#i-signal" /></svg><span id="host"></span><span id="rate"></span>
+                </footer>
+            </aside>
+            <div id="view">
+                <canvas id="canvas" aria-label="导航地图，拖动平移，滚轮缩放"></canvas>
+                <div class="floating mapTitle">
+                    <button id="panelToggle" title="显示或隐藏控制栏">
+                        <svg><use href="#i-panel" /></svg>
+                    </button>
+                    <div><strong id="mapName">等待地图</strong><small id="mapInfo"></small></div>
+                    <span class="pill" id="source">离线</span>
+                </div>
+                <div id="layers" class="floating">
+                    <button id="layerToggle">
+                        <svg><use href="#i-layers" /></svg>图层<svg><use href="#i-arrow" /></svg>
+                    </button>
+                    <div id="checks">
+                        <label
+                            ><i class="grid"></i>栅格地图<input type="checkbox" value="map" checked
+                        /></label>
+                        <label
+                            ><i class="points"></i>障碍点云<input type="checkbox" value="cloud" checked
+                        /></label>
+                        <label
+                            ><i class="global"></i>全局膨胀层<input type="checkbox" value="global" checked
+                        /></label>
+                        <label
+                            ><i class="local"></i>局部膨胀层<input type="checkbox" value="local" checked
+                        /></label>
+                        <label
+                            ><i class="path"></i>规划路径<input type="checkbox" value="path" checked
+                        /></label>
+                        <label
+                            ><i class="robot"></i>机器人轮廓<input type="checkbox" value="robot" checked
+                        /></label>
+                        <label
+                            ><i class="axes"></i>map / odom<input type="checkbox" value="axes" checked
+                        /></label>
+                    </div>
+                </div>
+                <div id="empty" hidden>
+                    <svg><use href="#i-map" /></svg
+                    ><strong>等待栅格地图</strong>暂无预览，请检查地图或启动导航服务
+                </div>
+                <div id="guidance" hidden></div>
+                <div id="controls">
+                    <div class="floating">
+                        <button id="follow" title="跟随机器人">
+                            <svg><use href="#i-locate" /></svg>
+                        </button>
+                        <button id="fit" title="适配全图">
+                            <svg><use href="#i-fit" /></svg>
+                        </button>
+                    </div>
+                    <div class="floating">
+                        <button id="plus" title="放大">
+                            <svg><use href="#i-plus" /></svg>
+                        </button>
+                        <button id="minus" title="缩小">
+                            <svg><use href="#i-minus" /></svg>
+                        </button>
+                    </div>
+                </div>
+                <div id="readout" class="floating">
+                    <span id="coords">X —　 Y —</span><span id="scale"></span>
+                </div>
+            </div>
+        </main>
+        <dialog id="dialog">
+            <div class="row">
+                <h1 id="title"></h1>
+                <button id="close" title="关闭">
+                    <svg><use href="#i-close" /></svg>
+                </button>
+            </div>
+            <div id="content"></div>
+        </dialog>
+        <div id="toast" hidden role="status"></div>
+    </body>
+</html>
