@@ -1,5 +1,5 @@
 [Unit]
-Description=G1 RTAB-Map mapping or localization with Nav2
+Description=G1 manual mapping or Nav2 with RTAB-Map
 After=g1-web.service
 PartOf=g1-web.service
 

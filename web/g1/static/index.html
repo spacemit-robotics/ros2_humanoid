@@ -5,6 +5,7 @@
         <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
         <title>G1 导航控制台</title>
         <link rel="stylesheet" href="/style.css" />
+        <script src="/teleop.js" defer></script>
         <script src="/app.js" defer></script>
     </head>
     <body>
@@ -18,6 +19,8 @@
                 <path stroke="#2864ed" d="M12 11v7" />
             </symbol>
             <symbol id="i-nav" viewBox="0 0 24 24"><path d="m21 3-7 18-3-8-8-3Z" /></symbol>
+            <symbol id="i-move" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7" /></symbol>
+            <symbol id="i-turn" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 3 8M3 4v7h7" /></symbol>
             <symbol id="i-map" viewBox="0 0 24 24">
                 <path d="m3 5 6-2 6 2 6-2v16l-6 2-6-2-6 2Zm6-2v16m6 2V5" />
             </symbol>
@@ -101,10 +104,10 @@
             <aside id="panel">
                 <section>
                     <div class="row">
-                        <h1>导航控制</h1>
+                        <h1 id="controlTitle">导航控制</h1>
                         <span id="badge" class="pill">连接中</span>
                     </div>
-                    <div class="modes" role="group" aria-label="导航模式">
+                    <div class="modes" id="navModes" role="group" aria-label="导航模式">
                         <button id="localization" aria-pressed="true" disabled>加载已有地图</button>
                         <button id="slam" aria-pressed="false" disabled>边建图边导航</button>
                     </div>
@@ -151,6 +154,62 @@
                         <button id="submit" class="primary full">确认</button>
                     </form>
                 </section>
+                <section id="remote" hidden>
+                    <div class="row">
+                        <h2>机器人遥控</h2>
+                        <label for="enableDrive"
+                            >启用遥控<input type="checkbox" id="enableDrive" disabled
+                        /></label>
+                    </div>
+                    <div id="speeds" role="group" aria-label="遥控速度">
+                        <label for="linearSpeed">线速度</label>
+                        <input
+                            id="linearSpeed"
+                            type="range"
+                            min="0.10"
+                            max="0.70"
+                            step="0.05"
+                            value="0.40"
+                            autocomplete="off"
+                        />
+                        <output for="linearSpeed" id="linearValue"></output>
+                        <label for="angularSpeed">角速度</label>
+                        <input
+                            id="angularSpeed"
+                            type="range"
+                            min="0.30"
+                            max="1.00"
+                            step="0.05"
+                            value="0.70"
+                            autocomplete="off"
+                        />
+                        <output for="angularSpeed" id="angularValue"></output>
+                    </div>
+                    <div id="drivePad" role="group" aria-label="按住方向键移动">
+                        <button disabled data-dir="turnLeft" data-key="KeyQ" aria-label="左转">
+                            <svg><use href="#i-turn" /></svg><span>左转</span><kbd>Q</kbd>
+                        </button>
+                        <button disabled data-dir="forward" data-key="KeyW" aria-label="前进">
+                            <svg><use href="#i-move" /></svg><span>前进</span><kbd>W</kbd>
+                        </button>
+                        <button disabled data-dir="turnRight" data-key="KeyE" aria-label="右转">
+                            <svg><use href="#i-turn" /></svg><span>右转</span><kbd>E</kbd>
+                        </button>
+                        <button disabled data-dir="left" data-key="KeyA" aria-label="左移">
+                            <svg><use href="#i-move" /></svg><span>左移</span><kbd>A</kbd>
+                        </button>
+                        <button disabled data-dir="back" data-key="KeyS" aria-label="后退">
+                            <svg><use href="#i-move" /></svg><span>后退</span><kbd>S</kbd>
+                        </button>
+                        <button disabled data-dir="right" data-key="KeyD" aria-label="右移">
+                            <svg><use href="#i-move" /></svg><span>右移</span><kbd>D</kbd>
+                        </button>
+                    </div>
+                    <button class="danger full" id="halt" disabled>
+                        <svg><use href="#i-stop" /></svg>停止遥控<kbd>空格</kbd>
+                    </button>
+                    <p id="driveHint">按住移动，松开停止。遥控无自动避障。</p>
+                </section>
                 <section id="task" hidden>
                     <div class="row">
                         <h2>导航任务</h2>
@@ -181,7 +240,7 @@
                         <dd id="tf">—</dd>
                         <dt>障碍点云</dt>
                         <dd id="cloud">—</dd>
-                        <dt>Nav2</dt>
+                        <dt id="navLabel">Nav2</dt>
                         <dd id="nav2">—</dd>
                         <dt>速度桥</dt>
                         <dd id="bridge">—</dd>
@@ -192,7 +251,7 @@
                 </footer>
             </aside>
             <div id="view">
-                <canvas id="canvas" aria-label="导航地图，拖动平移，滚轮缩放"></canvas>
+                <canvas id="canvas" aria-label="导航地图，拖动平移，滚轮缩放，右键拖动或双指旋转"></canvas>
                 <div class="floating mapTitle">
                     <button id="panelToggle" title="显示或隐藏控制栏">
                         <svg><use href="#i-panel" /></svg>
@@ -233,6 +292,21 @@
                     ><span id="emptyHint">暂无预览，请检查地图或启动导航服务</span>
                 </div>
                 <div id="guidance" hidden></div>
+                <div id="rotation" class="floating" role="group" aria-label="旋转地图">
+                    <button id="rotateLeft" title="逆时针旋转地图 15°" aria-label="逆时针旋转地图 15°">
+                        <svg><use href="#i-turn" /></svg>
+                    </button>
+                    <button
+                        id="resetRotation"
+                        title="点击恢复 0° · 右键拖动或双指旋转 · Shift + 滚轮微调"
+                        aria-label="重置地图旋转角度"
+                    >
+                        0°
+                    </button>
+                    <button id="rotateRight" title="顺时针旋转地图 15°" aria-label="顺时针旋转地图 15°">
+                        <svg><use href="#i-turn" /></svg>
+                    </button>
+                </div>
                 <div id="controls">
                     <div class="floating">
                         <button id="follow" title="跟随机器人">

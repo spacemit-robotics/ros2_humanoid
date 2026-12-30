@@ -8,7 +8,10 @@ const main = document.querySelector('main'),
     dialog = $('dialog'),
     content = $('content');
 const controls = [...document.querySelectorAll('#checks input')];
-const visible = (name) => controls.find((input) => input.value === name)?.checked;
+const navigationLayers = new Set(['global', 'local', 'path']);
+const visible = (name) =>
+    !(manualPage && navigationLayers.has(name)) && controls.find((input) => input.value === name)?.checked;
+const teleop = createTeleop(api, toast);
 const icon = (name) => '<svg><use href="#i-' + name + '"/></svg>';
 const radians = Math.PI / 180;
 const layers = new Map();
@@ -16,11 +19,14 @@ let state = {},
     connected = false,
     mode = '',
     navMode = 'localization',
+    manualPage = location.hash === '#mapping',
+    received = 0,
     target = null,
     following = false;
 let width,
     height,
     scale = 25,
+    rotation = 0,
     center = [0, 0],
     autoFit = true,
     pointer = null,
@@ -31,7 +37,11 @@ let bytes = 0,
     loading = false,
     delay = 100;
 $('host').textContent = location.hostname;
-$('layers').classList.toggle('collapsed', innerWidth < 960);
+const compactView = matchMedia('(max-width: 959px)');
+$('layers').classList.toggle('collapsed', compactView.matches);
+compactView.addEventListener('change', (event) => {
+    if (event.matches) $('layers').classList.add('collapsed');
+});
 
 function toast(message) {
     $('toast').textContent = message;
@@ -40,12 +50,21 @@ function toast(message) {
     toastHandle = setTimeout(() => ($('toast').hidden = true), 3800);
 }
 
+// Rotate counterclockwise, then flip Y for the canvas. This combination is its own inverse.
+function project(x, y) {
+    const c = Math.cos(rotation),
+        s = Math.sin(rotation);
+    return [x * c - y * s, -x * s - y * c];
+}
+
 function world(x, y) {
-    return [center[0] + (x - width / 2) / scale, center[1] - (y - height / 2) / scale];
+    const [dx, dy] = project(x - width / 2, y - height / 2);
+    return [center[0] + dx / scale, center[1] + dy / scale];
 }
 
 function screen(x, y) {
-    return [width / 2 + (x - center[0]) * scale, height / 2 - (y - center[1]) * scale];
+    const [dx, dy] = project(x - center[0], y - center[1]);
+    return [width / 2 + dx * scale, height / 2 + dy * scale];
 }
 
 function transform(x, y, frame) {
@@ -57,25 +76,44 @@ function transform(x, y, frame) {
 function fit() {
     autoFit = true;
     following = false;
-    const m = state.layers?.map || state.layers?.preview;
+    const m = state.layers?.map || (!manualPage && state.layers?.preview);
     if (m) {
         const w = m.w * m.res,
             h = m.h * m.res;
-        const cos = Math.abs(Math.cos(m.yaw)),
-            sin = Math.abs(Math.sin(m.yaw));
+        const cos = Math.abs(Math.cos(m.yaw + rotation)),
+            sin = Math.abs(Math.sin(m.yaw + rotation));
         center = transform(w / 2, h / 2, [m.x, m.y, m.yaw]);
         scale = Math.min((width * 0.94) / (w * cos + h * sin), (height * 0.88) / (w * sin + h * cos));
     }
     draw();
 }
 
-function zoom(factor, x = width / 2, y = height / 2) {
+function setRotation(angle) {
+    const degrees = Math.round(Math.atan2(Math.sin(angle), Math.cos(angle)) / radians);
+    if (rotation === degrees * radians) return;
+    rotation = degrees * radians;
+    $('resetRotation').textContent = degrees + '°';
+    $('resetRotation').setAttribute('aria-label', '当前角度 ' + degrees + '°，重置地图旋转角度');
+    $('resetRotation').classList.toggle('selected', degrees !== 0);
+}
+
+function rotateTo(angle) {
+    setRotation(angle);
+    if (autoFit) fit();
+    else draw();
+}
+
+// Keep a map point under the cursor or the center of the two fingers.
+function positionView(anchor, x, y, newScale) {
     autoFit = false;
-    const before = world(x, y);
-    scale = Math.min(1100, Math.max(0.2, scale * factor));
-    const after = world(x, y);
-    center = center.map((v, i) => v + before[i] - after[i]);
+    scale = Math.min(1100, Math.max(0.2, newScale));
+    const [dx, dy] = project(x - width / 2, y - height / 2);
+    center = [anchor[0] - dx / scale, anchor[1] - dy / scale];
     draw();
+}
+
+function zoom(factor, x = width / 2, y = height / 2) {
+    positionView(world(x, y), x, y, scale * factor);
 }
 
 function resize() {
@@ -111,19 +149,26 @@ function interval(px) {
 
 function grid() {
     const step = interval(28) * scale,
-        [x, y] = screen(0, 0);
+        radius = Math.hypot(width, height) / 2,
+        extent = Math.ceil(radius / step) * step;
+    ctx.save();
+    ctx.translate(width / 2, height / 2);
+    ctx.rotate(-rotation);
     ctx.beginPath();
-    for (let i = x % step; i < width; i += step) {
-        ctx.moveTo(Math.round(i) + 0.5, 0);
-        ctx.lineTo(Math.round(i) + 0.5, height);
+    const x = -center[0] * scale,
+        y = center[1] * scale;
+    for (let i = (x % step) - extent; i <= radius; i += step) {
+        ctx.moveTo(i, -radius);
+        ctx.lineTo(i, radius);
     }
-    for (let j = y % step; j < height; j += step) {
-        ctx.moveTo(0, Math.round(j) + 0.5);
-        ctx.lineTo(width, Math.round(j) + 0.5);
+    for (let j = (y % step) - extent; j <= radius; j += step) {
+        ctx.moveTo(-radius, j);
+        ctx.lineTo(radius, j);
     }
     ctx.lineWidth = 1;
     ctx.strokeStyle = '#dae3ed';
     ctx.stroke();
+    ctx.restore();
 }
 
 function raster(name) {
@@ -135,7 +180,7 @@ function raster(name) {
     const origin = transform(m.x, m.y, odom && state.odom);
     ctx.save();
     ctx.translate(...screen(...origin));
-    ctx.rotate(-m.yaw - (odom ? state.odom[2] : 0));
+    ctx.rotate(-rotation - m.yaw - (odom ? state.odom[2] : 0));
     ctx.imageSmoothingEnabled = scale * m.res < 1;
     ctx.drawImage(data, 0, -m.h * m.res * scale, m.w * m.res * scale, m.h * m.res * scale);
     ctx.restore();
@@ -144,7 +189,7 @@ function raster(name) {
 function arrow(x, y, angle, color, length, size = 5) {
     ctx.save();
     ctx.translate(x, y);
-    ctx.rotate(-angle);
+    ctx.rotate(-rotation - angle);
     stroke(
         [
             [0, 0],
@@ -176,7 +221,8 @@ function axes(name, [x, y, angle]) {
     ctx.fillStyle = '#264461';
     ctx.fill();
     ctx.font = 'bold 12px monospace';
-    const dx = name === 'map' ? (state.odom?.[0] > 0 ? -29 : 6) : x > 0 ? 6 : -36;
+    const odomRight = state.odom && project(...state.odom)[0] > 0;
+    const dx = name === 'map' ? (odomRight ? -29 : 6) : odomRight ? 6 : -36;
     ctx.lineWidth = 4;
     ctx.strokeStyle = 'white';
     ctx.strokeText(name, u + dx, v + 15);
@@ -185,7 +231,7 @@ function axes(name, [x, y, angle]) {
 
 function drawRobot() {
     if (!visible('robot') || !state.robot) return;
-    const footprint = state.footprint;
+    const footprint = state.mode === 'manual' ? null : state.footprint;
     let points;
     if (footprint && (footprint.frame !== 'odom' || state.odom)) {
         points = footprint.points.map((p) => transform(...p, footprint.frame === 'odom' && state.odom));
@@ -209,7 +255,7 @@ function draw() {
     $('follow').classList.toggle('selected', following);
     ctx.clearRect(0, 0, width, height);
     grid();
-    if (navMode === 'localization') raster('preview');
+    if (!manualPage && navMode === 'localization') raster('preview');
     raster('map');
     if (connected && state.live) {
         raster('global');
@@ -254,56 +300,86 @@ function draw() {
     const distance = interval(48);
     $('scale').style.width = distance * scale + 'px';
     $('scale').textContent = Number(distance.toPrecision(3)) + ' m';
-    const pos = pointer || center;
+    const pos = pointer ? world(...pointer) : center;
     $('coords').textContent = 'X ' + pos[0].toFixed(2) + '　Y ' + pos[1].toFixed(2) + ' m';
 }
 
 const touches = new Map();
+const poseFields = [$('x'), $('y'), $('yaw')];
 let drag = null,
     pinch = null;
 const span = () => {
     const [a, b] = [...touches.values()];
-    return [Math.hypot(a[0] - b[0], a[1] - b[1]), (a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+    const dx = b[0] - a[0],
+        dy = b[1] - a[1];
+    return {
+        distance: Math.hypot(dx, dy),
+        angle: Math.atan2(-dy, dx),
+        x: (a[0] + b[0]) / 2,
+        y: (a[1] + b[1]) / 2,
+    };
 };
+
+function cancelPick() {
+    if (!drag?.pick || !mode) return;
+    target = drag.previous;
+    poseFields.forEach((field, i) => (field.value = drag.values[i]));
+    draw();
+}
+
 canvas.onpointerdown = (event) => {
     const { offsetX: x, offsetY: y, pointerId } = event;
+    if (touches.size >= 2) return;
     canvas.setPointerCapture(pointerId);
     touches.set(pointerId, [x, y]);
     if (touches.size > 1) {
+        // A second finger turns the first press into a view gesture, not a new pose.
+        cancelPick();
         drag = null;
-        pinch = span();
+        pointer = null;
+        const start = span();
+        pinch = { ...start, scale, rotation, anchor: world(start.x, start.y) };
         return;
     }
     const pick = mode && event.button === 0 && !event.shiftKey;
-    drag = { x, y, center, pick };
-    if (pick) setTarget([...world(x, y), 0]);
+    drag = { x, anchor: world(x, y), pick, turn: event.button === 2, rotation };
+    if (pick) {
+        drag.previous = target;
+        drag.values = poseFields.map((field) => field.value);
+        setTarget([...drag.anchor, 0]);
+    }
 };
 canvas.onpointermove = (event) => {
     const { offsetX: x, offsetY: y, pointerId } = event;
+    if (touches.size && !touches.has(pointerId)) return;
     if (touches.has(pointerId)) touches.set(pointerId, [x, y]);
-    if (touches.size > 1) {
+    if (pinch) {
         const next = span();
-        if (pinch[0] > 0) zoom(next[0] / pinch[0], next[1], next[2]);
-        pinch = next;
+        if (pinch.distance < 1 || next.distance < 1) return;
+        setRotation(pinch.rotation + next.angle - pinch.angle);
+        positionView(pinch.anchor, next.x, next.y, (pinch.scale * next.distance) / pinch.distance);
         return;
     }
-    if (drag) {
-        const dx = x - drag.x,
-            dy = y - drag.y;
-        if (drag.pick && target) {
-            setTarget([target[0], target[1], Math.atan2(-dy, dx)]);
-        } else {
-            following = autoFit = false;
-            center = [drag.center[0] - dx / scale, drag.center[1] + dy / scale];
-        }
+    pointer = [x, y];
+    if (!drag) return draw();
+    if (drag.turn) return rotateTo(drag.rotation - (x - drag.x) * 0.5 * radians);
+    if (drag.pick) {
+        if (!target) return;
+        const [wx, wy] = world(x, y);
+        setTarget([target[0], target[1], Math.atan2(wy - target[1], wx - target[0])]);
+    } else {
+        following = false;
+        positionView(drag.anchor, x, y, scale);
     }
-    pointer = world(x, y);
-    draw();
 };
-canvas.onpointercancel = canvas.onpointerup = (event) => {
-    touches.delete(event.pointerId);
-    drag = null;
-};
+canvas.onlostpointercapture =
+    canvas.onpointercancel =
+    canvas.onpointerup =
+        (event) => {
+            if (!touches.delete(event.pointerId)) return;
+            if (event.type !== 'pointerup') cancelPick();
+            drag = pinch = null;
+        };
 canvas.onpointerleave = () => {
     pointer = null;
     draw();
@@ -311,8 +387,12 @@ canvas.onpointerleave = () => {
 canvas.oncontextmenu = (event) => event.preventDefault();
 canvas.onwheel = (event) => {
     event.preventDefault();
-    zoom(Math.exp(-Math.sign(event.deltaY) * 0.22), event.offsetX, event.offsetY);
+    if (event.shiftKey) rotateTo(rotation - Math.sign(event.deltaY || event.deltaX) * radians);
+    else zoom(Math.exp(-Math.sign(event.deltaY) * 0.22), event.offsetX, event.offsetY);
 };
+$('rotateLeft').onclick = () => rotateTo(rotation + 15 * radians);
+$('rotateRight').onclick = () => rotateTo(rotation - 15 * radians);
+$('resetRotation').onclick = () => rotateTo(0);
 $('fit').onclick = fit;
 $('follow').onclick = () => {
     autoFit = false;
@@ -321,20 +401,30 @@ $('follow').onclick = () => {
 };
 $('plus').onclick = () => zoom(1.35);
 $('minus').onclick = () => zoom(1 / 1.35);
-$('panelToggle').onclick = () => main.classList.toggle('compact');
+$('panelToggle').onclick = () => {
+    teleop.disarm();
+    main.classList.toggle('compact');
+};
 $('layerToggle').onclick = () => $('layers').classList.toggle('collapsed');
 for (const input of controls)
     input.onchange = () => {
         draw();
         poll();
     };
-$('navigation').onclick = $('mapping').onclick = (event) => {
-    main.hidden = event.currentTarget === $('mapping');
-    $('navigation').classList.toggle('active', !main.hidden);
-    $('mapping').classList.toggle('active', main.hidden);
-    if (main.hidden) setMode('');
-    else poll();
-};
+function switchPage(manual) {
+    teleop.disarm();
+    setMode('');
+    manualPage = manual;
+    history.replaceState(null, '', manual ? '#mapping' : '#navigation');
+    main.classList.remove('compact');
+    $('panel').scrollTop = 0;
+    update();
+    if (autoFit) fit();
+    else draw();
+    poll();
+}
+$('navigation').onclick = () => switchPage(false);
+$('mapping').onclick = () => switchPage(true);
 new ResizeObserver(resize).observe(canvas);
 
 function setTarget(pose) {
@@ -364,7 +454,7 @@ function setMode(next) {
 }
 
 $('edit').oninput = () => {
-    const values = ['x', 'y', 'yaw'].map((id) => $(id).valueAsNumber);
+    const values = poseFields.map((field) => field.valueAsNumber);
     target = values.every(Number.isFinite) ? [values[0], values[1], values[2] * radians] : null;
     draw();
 };
@@ -402,17 +492,52 @@ function hint(s, active, mapping) {
         : '定位成功，可在地图中设置导航目标。';
 }
 
+function otherPage(s) {
+    return ['active', 'activating', 'deactivating'].includes(s.stack) && manualPage !== (s.mode === 'manual');
+}
+
+function manualHint(s, active) {
+    if (!connected) return '正在重新连接，已暂停遥控。';
+    if (s.stack === 'failed') return '建图启动失败，请检查运行日志和传感器。';
+    if (s.stack === 'deactivating') return '正在保存工作地图并停止建图。';
+    if (!active) return '启动后新建独立地图。可遥控机器人探索环境，停稳后保存地图。';
+    if (s.stack !== 'active')
+        return s.external ? '已接入外部节点，遥控仅可在本页启动的建图服务中使用。' : '正在启动建图服务…';
+    if (!s.live || !s.tracking) return '等待实时栅格、RTAB-Map 和机器人位姿。';
+    if (!s.cloud) return '等待障碍点云，遥控已暂停。';
+    if (s.nav) return '检测到 Nav2，遥控已暂停。';
+    if (!s.allowed) return '请检查速度桥，确认机器人已进入 RL 模式并释放控制权。';
+    if (!s.canDrive) return '等待速度桥连接并释放控制权。';
+    if (s.forwarding) return '速度桥正在转发遥控指令，请留意机器人周围环境。';
+    return '建图中。启用遥控后按住方向键移动，停稳后可保存地图。';
+}
+
 function update() {
     const s = state,
         running = s.stack === 'active',
         active = running || s.external || ['activating', 'deactivating'].includes(s.stack);
-    if (active) navMode = s.mode || 'localization';
-    const mapping = navMode === 'mapping';
+    if (active && s.mode !== 'manual') navMode = s.mode || 'localization';
+    const other = otherPage(s);
+    const mapping = manualPage || navMode === 'mapping' || s.mode === 'manual';
     const m = s.layers?.map || (!mapping && s.layers?.preview);
+    main.classList.toggle('manual', manualPage);
+    $('controlTitle').textContent = manualPage ? '建图控制' : '导航控制';
+    $('navigation').classList.toggle('active', !manualPage);
+    $('mapping').classList.toggle('active', manualPage);
+    $('navModes').hidden = manualPage;
+    $('navLabel').hidden = $('nav2').hidden = manualPage;
+    $('canvas').setAttribute(
+        'aria-label',
+        (manualPage ? '实时建图' : '导航地图') + '，拖动平移，滚轮缩放，右键拖动或双指旋转'
+    );
+    for (const input of controls) {
+        input.closest('label').hidden = manualPage && navigationLayers.has(input.value);
+    }
+    teleop.update(s, manualPage, connected, received);
     $('localization').disabled = $('slam').disabled = !idle();
     $('localization').setAttribute('aria-pressed', !mapping);
     $('slam').setAttribute('aria-pressed', mapping);
-    const name = mapping ? s.working || '新建地图' : s.selected || '未选择地图';
+    const name = s.working || (mapping && !other ? '新建地图' : s.selected || '未选择地图');
     $('sessionName').textContent = $('sessionName').title = name;
     $('emptyTitle').textContent = mapping && !active ? '新建地图' : '等待栅格地图';
     $('emptyHint').textContent = mapping
@@ -431,6 +556,8 @@ function update() {
               : active
                 ? '运行中'
                 : '待启动';
+    if (manualPage && connected && running && !other && s.tracking)
+        $('badge').textContent = s.forwarding ? '遥控中' : '建图中';
     $('badge').className = 'pill ' + (!connected || s.stack === 'failed' ? 'bad' : active ? 'good' : '');
     $('mapName').textContent = s.live && !running && !mapping ? '/map' : name;
     $('mapInfo').textContent = m ? m.w + ' × ' + m.h + ' · ' + +m.res.toFixed(4) + ' m/格' : '无栅格数据';
@@ -439,26 +566,40 @@ function update() {
     $('source').className = 'pill' + (connected && s.live ? ' good' : '');
     $('empty').hidden = !!m;
     const external = s.external && !running;
-    $('start').className = 'full ' + (running ? 'danger' : 'primary');
-    const button = running
-        ? '停止导航服务'
-        : s.stack === 'activating'
-          ? '正在启动…'
-          : s.stack === 'deactivating'
-            ? '正在停止…'
-            : external
-              ? '外部导航已接入'
-              : '启动导航服务';
-    if ($('start').textContent !== button) $('start').innerHTML = icon(running ? 'stop' : 'play') + button;
-    $('start').disabled = running ? !connected || s.busy : !idle() || (!mapping && !s.selected);
+    $('start').className = 'full ' + (other ? 'outline' : running ? 'danger' : 'primary');
+    let button = manualPage ? '启动建图服务' : '启动导航服务';
+    if (other) button = manualPage ? '前往导航页' : '前往建图页';
+    else if (running) button = manualPage ? '停止建图服务' : '停止导航服务';
+    else if (s.stack === 'activating') button = '正在启动…';
+    else if (s.stack === 'deactivating') button = '正在停止…';
+    else if (external) button = '外部服务已接入';
+    if ($('start').textContent !== button)
+        $('start').innerHTML =
+            icon(other ? (manualPage ? 'nav' : 'map') : running ? 'stop' : 'play') + button;
+    $('start').disabled = !other && (running ? !connected || s.busy : !idle() || (!mapping && !s.selected));
     $('initial').hidden = mapping;
     $('initial').disabled = mapping || !connected || !s.canInit;
-    $('save').hidden = !mapping;
-    $('save').disabled = !connected || !running || !mapping || !s.tracking || s.busy;
-    $('goal').disabled = !connected || !s.canGoal || ['activating', 'deactivating'].includes(s.stack);
+    $('save').hidden = !mapping || other;
+    $('save').disabled =
+        !connected ||
+        !running ||
+        !mapping ||
+        other ||
+        !s.tracking ||
+        s.busy ||
+        (manualPage && (s.controlling || s.forwarding));
+    $('goal').hidden = manualPage || other;
+    $('goal').disabled =
+        manualPage || other || !connected || !s.canGoal || ['activating', 'deactivating'].includes(s.stack);
     $('follow').disabled = !connected || !s.robot;
     if (mode && (!connected || $(mode).disabled)) setMode('');
-    $('hint').textContent = hint(s, active, mapping);
+    $('hint').textContent = other
+        ? manualPage
+            ? '导航服务运行中，请先在导航页停止服务。'
+            : '独立建图运行中，请先在建图页停止服务。'
+        : manualPage
+          ? manualHint(s, active)
+          : hint(s, active, mapping);
     const pose = connected && s.live && s.robot;
     $('px').textContent = pose ? pose[0].toFixed(2) : '—';
     $('py').textContent = pose ? pose[1].toFixed(2) : '—';
@@ -477,7 +618,7 @@ function update() {
         connected && s.bridge ? '受限 · ' + s.bridge.slice(6) : '未连接'
     );
     const t = s.task || {};
-    $('task').hidden = !s.busy && (!t.state || t.state === 'idle');
+    $('task').hidden = !s.busy && (manualPage || !t.state || t.state === 'idle');
     $('taskState').textContent =
         s.busy && !s.owned
             ? '外部任务'
@@ -554,7 +695,7 @@ async function poll() {
     clearTimeout(nextPoll);
     loading = true;
     try {
-        if (document.hidden || main.hidden) {
+        if (document.hidden) {
             delay = 2000;
             return;
         }
@@ -562,6 +703,8 @@ async function poll() {
         if (!response.ok) throw Error();
         const previous = state.layers?.map;
         state = await response.json();
+        if (!received && !location.hash && state.mode === 'manual') manualPage = true;
+        received = performance.now();
         connected = true;
         update();
         const meta = state.layers;
@@ -573,18 +716,22 @@ async function poll() {
         }
         await Promise.all(
             Object.entries(meta)
-                .filter(([name]) => visible(name === 'preview' ? 'map' : name))
+                .filter(
+                    ([name]) =>
+                        !(manualPage && name === 'preview') && visible(name === 'preview' ? 'map' : name)
+                )
                 .map(([name, item]) => fetchLayer(name, item))
         );
         const id = (state.live ? 'live' : 'preview') + (state.working || state.selected);
-        const resized = meta.map && ['w', 'h', 'x', 'y', 'res'].some((k) => meta.map[k] !== previous?.[k]);
+        const resized =
+            meta.map && ['w', 'h', 'x', 'y', 'res', 'yaw'].some((k) => meta.map[k] !== previous?.[k]);
         if (mapId !== id) {
             setMode('');
             mapId = id;
             fit();
         } else if (resized && autoFit && !pointer && !mode) fit();
         else draw();
-        delay = state.live || state.busy ? 245 : 1100;
+        delay = manualPage && state.mode === 'manual' ? 180 : state.live || state.busy ? 245 : 1100;
     } catch {
         connected = false;
         update();
@@ -618,6 +765,7 @@ function button(text, action, cls = '') {
 
 let cleanup;
 function popup(title, wide = false) {
+    teleop.disarm();
     cleanup?.();
     cleanup = null;
     $('title').textContent = title;
@@ -631,11 +779,12 @@ dialog.onclose = () => {
 };
 $('close').onclick = () => dialog.close();
 
-async function api(op, data = {}, type = 'json') {
+async function api(op, data = {}, type = 'json', options = {}) {
     const response = await request(op, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(data),
+        ...options,
     });
     if (!response.ok) {
         throw Error((await response.json()).error || '请求失败');
@@ -698,23 +847,30 @@ for (const [id, choice] of [
 }
 
 $('start').onclick = () => {
+    if (otherPage(state)) return switchPage(!manualPage);
     const stop = state.stack === 'active';
-    const params = { mode: navMode, selected: state.selected };
-    const mapping = navMode === 'mapping';
+    const params = { mode: manualPage ? 'manual' : navMode, selected: state.selected };
+    const mapping = params.mode !== 'localization';
+    const service = manualPage ? '建图服务' : '导航服务';
+    const nodes = manualPage
+        ? '速度桥、固定 TF、里程计和 RTAB-Map'
+        : '速度桥、固定 TF、里程计、RTAB-Map 和 Nav2';
     const detail = stop
-        ? '请确认机器人已停稳。将停止速度桥、TF、里程计、RTAB-Map 和 Nav2。' +
-          (mapping ? '本次工作地图将保留在地图列表中。' : '')
-        : (mapping
-              ? '将创建独立地图并启动 RTAB-Map 建图'
-              : '将加载 ' + state.selected + '.db 并启动 RTAB-Map 自动定位') +
-          '，同时启动速度桥、TF、里程计和 Nav2。请确认机器人静止，传感器已连接，现场安全。';
+        ? '请确认机器人已停稳。将停止' + nodes + '。' + (mapping ? '本次工作地图将保留在地图列表中。' : '')
+        : (mapping ? '将创建独立地图，启动' : '将加载 ' + state.selected + '.db 自动定位，启动') +
+          nodes +
+          '。请确认机器人静止，传感器已连接，现场安全。' +
+          (manualPage ? '遥控需手动启用，无自动避障，请保持急停可用。' : '');
+    const working = state.working;
     promptAction(
-        stop ? '停止导航服务' : '启动导航服务',
+        (stop ? '停止' : '启动') + service,
         detail,
         stop ? '确认停止' : '确认启动',
         async () => {
+            if (otherPage(state) || (stop && working !== state.working))
+                throw Error('服务状态已变化，请重新确认');
             await api(stop ? 'stop' : 'start', stop ? {} : params);
-            toast(stop ? '已请求停止导航服务' : '已请求启动，请等待节点就绪');
+            toast(stop ? '已请求停止' + service : '已请求启动，请等待节点就绪');
         },
         null,
         stop
@@ -828,6 +984,7 @@ function changeMap(action, file, title) {
             await api('map', { action, name, dest, revision });
             if (action === 'select') {
                 navMode = 'localization';
+                if (manualPage) switchPage(false);
                 return;
             }
             await maps(trash);

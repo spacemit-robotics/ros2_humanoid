@@ -191,23 +191,25 @@ std::string Library::Selected() const {
 std::string Library::MappingName() const {
     std::string name;
     std::getline(std::ifstream(root_ / "mapping"), name);
-    if (!name.empty() && (!ValidName(name) || name.rfind("slam_", 0) != 0))
+    if (!name.empty() && (!ValidName(name) ||
+                            (name.rfind("slam_", 0) != 0 && name.rfind("manual_", 0) != 0)))
         throw Invalid("建图配置无效");
     return name;
 }
 
 std::string Library::Prepare(const std::string& mode) {
     std::string name;
-    if (mode == "mapping") {
+    if (mode == "mapping" || mode == "manual") {
         if (fs::space(root_).available < 256 * 1024 * 1024) throw Invalid("磁盘空间不足");
         auto seconds = std::time(nullptr);
         std::tm tm{};
         localtime_r(&seconds, &tm);
         char stamp[32];
-        std::strftime(stamp, sizeof(stamp), "slam_%Y%m%d_%H%M%S", &tm);
-        name = stamp;
+        std::strftime(stamp, sizeof(stamp), "%Y%m%d_%H%M%S", &tm);
+        const std::string base = (mode == "manual" ? "manual_" : "slam_") + std::string(stamp);
+        name = base;
         for (unsigned int n = 1; fs::exists(Path(name)) || fs::exists(Path(name, true)); ++n) {
-            name = std::string(stamp) + "_" + std::to_string(n);
+            name = base + "_" + std::to_string(n);
         }
         CheckClosed(Path(name));
     } else if (mode == "localization") {

@@ -321,6 +321,120 @@ code {
 #start {
     margin-bottom: 10px;
 }
+#remote label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    color: #475c78;
+    cursor: pointer;
+}
+#remote label input:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+#speeds {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 4px 10px;
+    margin-top: 12px;
+}
+#speeds input {
+    width: 100%;
+    min-width: 0;
+    height: 32px;
+    margin: 0;
+    accent-color: var(--blue);
+    cursor: pointer;
+    touch-action: pan-y;
+}
+#speeds input:disabled {
+    cursor: not-allowed;
+}
+#speeds output {
+    color: var(--blue);
+    font-size: 13px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+#drivePad {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+    margin: 14px 0;
+}
+#drivePad button {
+    height: 64px;
+    flex-direction: column;
+    position: relative;
+    font-size: 13px;
+    gap: 3px;
+    border: 1px solid #d8e0ea;
+    background: var(--bg);
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    transition: none;
+}
+#drivePad button svg {
+    color: var(--blue);
+    width: 22px;
+    height: 22px;
+    stroke-width: 2;
+}
+#drivePad [data-dir='turnRight'] svg,
+#rotateRight svg {
+    transform: scaleX(-1);
+}
+#drivePad [data-dir='left'] svg {
+    transform: rotate(-90deg);
+}
+#drivePad [data-dir='right'] svg {
+    transform: rotate(90deg);
+}
+#drivePad [data-dir='back'] svg {
+    transform: rotate(180deg);
+}
+#remote kbd {
+    font:
+        12px ui-monospace,
+        monospace;
+    opacity: 0.75;
+}
+#drivePad kbd {
+    position: absolute;
+    top: 5px;
+    right: 7px;
+}
+#drivePad button.pressed {
+    background: var(--blue);
+    border-color: var(--blue);
+    color: white;
+}
+#drivePad button.pressed svg {
+    color: white;
+}
+#driveHint {
+    margin-top: 10px;
+}
+main.manual #panel section {
+    padding-top: 16px;
+    padding-bottom: 16px;
+}
+main.manual #hint {
+    min-height: 0;
+}
+main.manual .pair {
+    margin-top: 10px;
+}
+@media (pointer: coarse) {
+    #remote kbd {
+        display: none;
+    }
+}
 #hint,
 #feedback,
 p {
@@ -428,6 +542,7 @@ footer svg {
     min-width: 0;
     flex: 1;
     position: relative;
+    container-type: inline-size;
     isolation: isolate;
     background: #e9eff5;
     overflow: hidden;
@@ -455,6 +570,7 @@ canvas.pick {
 .mapTitle,
 #layers,
 #readout,
+#rotation,
 #controls,
 #guidance {
     position: absolute;
@@ -496,9 +612,13 @@ small {
 #layers {
     top: var(--pad);
     right: var(--pad);
+    display: flex;
+    flex-direction: column;
+    max-height: max(98px, calc(100% - 2 * var(--pad) - 184px));
     overflow: hidden;
 }
 #layerToggle {
+    flex-shrink: 0;
     height: 44px;
     width: 100%;
     justify-content: flex-start;
@@ -518,6 +638,7 @@ small {
     display: none;
 }
 #checks {
+    overflow: auto;
     padding: 6px 15px 10px;
     border-top: 1px solid var(--line);
     width: 174px;
@@ -586,6 +707,26 @@ input[type='checkbox']:before {
 input[type='checkbox']:checked:before {
     transform: translateX(11px);
 }
+#rotation {
+    display: flex;
+    align-items: center;
+    bottom: var(--pad);
+    right: calc(var(--pad) + var(--controls-offset, 52px));
+}
+#rotation button,
+#controls button {
+    width: 40px;
+    height: 40px;
+    padding: 0;
+    border-radius: 9px;
+}
+#rotation #resetRotation {
+    width: 56px;
+    border-inline: 1px solid var(--line);
+    border-radius: 0;
+    font-size: 13px;
+    font-weight: 600;
+}
 #controls {
     bottom: var(--pad);
     right: var(--pad);
@@ -594,10 +735,6 @@ input[type='checkbox']:checked:before {
 }
 #controls button {
     display: flex;
-    width: 40px;
-    height: 40px;
-    padding: 0;
-    border-radius: 9px;
 }
 #controls button + button {
     border-top: 1px solid var(--line);
@@ -638,6 +775,23 @@ input[type='checkbox']:checked:before {
 }
 #guidance {
     bottom: 24px;
+}
+@container (max-width: 900px) {
+    #guidance {
+        bottom: 74px;
+    }
+}
+@container (max-width: 540px) {
+    #rotation {
+        bottom: calc(var(--pad) + 46px);
+        left: var(--pad);
+        right: auto;
+    }
+    #guidance {
+        bottom: 112px;
+        max-width: calc(100% - 116px);
+        text-align: center;
+    }
 }
 #empty {
     position: absolute;
@@ -690,7 +844,7 @@ dialog.wide {
     color: var(--red);
     font-size: 13px;
 }
-input:not([type='checkbox']),
+input:not([type='checkbox']):not([type='range']),
 select {
     width: 100%;
     border-radius: 7px;
@@ -839,9 +993,6 @@ time {
     #layers:not(.collapsed) {
         z-index: 2;
     }
-    #guidance {
-        bottom: 70px;
-    }
 }
 @media (max-width: 700px) {
     .brand {
@@ -879,12 +1030,31 @@ time {
     #hint {
         min-height: 0;
     }
+    main.manual aside {
+        height: 45%;
+    }
+    main.manual #panel section {
+        padding-top: 12px;
+        padding-bottom: 12px;
+    }
+    #drivePad {
+        margin: 10px 0;
+    }
+    #drivePad button {
+        height: 53px;
+        gap: 1px;
+    }
+    #speeds {
+        margin-top: 8px;
+    }
     .pair {
         margin-top: 10px;
     }
     #view {
         --pad: 9px;
+        --controls-offset: 43px;
     }
+    #rotation button,
     #controls button {
         width: 34px;
         height: 34px;
@@ -895,6 +1065,8 @@ time {
     #mapInfo {
         font-size: 10px;
         white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
     }
     #mapName {
         max-width: 40vw;
@@ -904,9 +1076,8 @@ time {
         gap: 8px;
         padding: 8px;
     }
-    #checks {
-        max-height: calc(58dvh - 120px);
-        overflow: auto;
+    #layers {
+        max-height: max(98px, calc(100% - 2 * var(--pad) - 152px));
     }
     .record {
         grid-template-columns: 1fr 50px;

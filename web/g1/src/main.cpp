@@ -31,6 +31,7 @@
 #include <vector>
 
 #include "console.hpp"
+#include "teleop.hpp"
 
 namespace g1_web {
 namespace {
@@ -97,7 +98,8 @@ struct Raster {
 class Navigation : public rclcpp::Node {
 public:
     explicit Navigation(Console& console)
-        : Node("g1_navigation_web"), console_(console), tf_(get_clock()), listener_(tf_, this, false) {
+        : Node("g1_navigation_web"), console_(console), teleop_(*this, console.log),
+            tf_(get_clock()), listener_(tf_, this, false) {
         action_ = rclcpp_action::create_client<Action>(this, "/navigate_to_pose");
         // Wait for RTAB-Map in the HTTP worker. The ROS executor must keep processing the response and TF.
         using Backup = std_srvs::srv::Empty;
@@ -159,6 +161,10 @@ public:
                 bridge_ready_ = msg.data.find("blocked=false") != std::string::npos &&
                     msg.data.find("online=true") != std::string::npos;
                 bridge_ = msg.data.substr(0, msg.data.find(' '));
+                bridge_free_ = msg.data.find(" owner= ") != std::string::npos;
+                forwarding_ = msg.data.find(" forwarding=true") != std::string::npos;
+                if (!bridge_ready_ || bridge_ != "state=RL" || (!bridge_free_ && !forwarding_))
+                    teleop_.Halt("速度桥受限");
             });
         Listen<Info>("/info", latest, [this](const Info& msg) {
             info_seen_ = Steady::now();
@@ -191,6 +197,7 @@ public:
         });
         timer_ = create_wall_timer(50ms, [this] {
             try {
+                teleop_.Check(can_drive_);
                 if (++tick_ % 4 == 0) Update();
                 console_.Process([this](const auto& op, const auto& body, Grid* snapshot) {
                     Execute(op, body, snapshot);
@@ -324,6 +331,7 @@ private:
         bool matched = time - match_seen_ < 30s;
         bool tf = !robot.is_null() && !odom.is_null();
         const bool mapping = console_.Mapping();
+        const bool manual = console_.Manual();
         // In incremental SLAM the new graph defines map. There is no prior place to recognize.
         const bool tracking = live && tf && info;
         const bool localized = tracking && !mapping && matched;
@@ -337,11 +345,19 @@ private:
             console_.log.Write("目标响应超时，收到回执后将自动取消", "WARN");
         }
         can_init_ = !mapping && live && initial_->get_subscription_count() && !busy_ && !owned_;
-        can_goal_ = (mapping ? tracking : localized) && nav && bridge && bridge_ready_ && !busy_ && !owned_ &&
-            time - cloud_seen_ < 1500ms && time - rasters_["local"].received < 2s;
+        const bool cloud = time - cloud_seen_ < 1500ms;
+        can_goal_ = !manual && (mapping ? tracking : localized) && nav && bridge && bridge_ready_ &&
+            !busy_ && !owned_ && cloud && time - rasters_["local"].received < 2s;
+        can_drive_ = manual && !nav && !busy_ && !owned_ && tracking && cloud && bridge_ready_ &&
+            time - bridge_seen_ < 600ms && bridge_ == "state=RL" &&
+            (bridge_free_ || (teleop_.Held() && forwarding_)) && teleop_.Connected() &&
+            count_publishers(Teleop::kTopic) == 1 &&
+            count_publishers("/g1_cmd_vel_bridge/status") == 1;
+        teleop_.Check(can_drive_);
         Json status{{"robot", robot}, {"odom", odom}, {"nav", nav}, {"info", info}, {"matched", localized},
             {"tracking", tracking}, {"bridge", bridge ? bridge_ : ""}, {"allowed", bridge && bridge_ready_},
-            {"cloud", time - cloud_seen_ < 1500ms}, {"canInit", can_init_}, {"canGoal", can_goal_},
+            {"cloud", cloud}, {"canInit", can_init_}, {"canGoal", can_goal_},
+            {"canDrive", can_drive_}, {"controlling", teleop_.Held()}, {"forwarding", bridge && forwarding_},
             {"busy", busy_ || owned_}, {"owned", owned_}, {"retryCancel", time - cancel_sent_ >= 3s},
             {"task", task_}, {"external", stack_present_},
             {"footprint", time - footprint_seen_ < 1s ? footprint_ : Json(nullptr)}};
@@ -426,7 +442,9 @@ private:
     }
 
     void Execute(const std::string& op, const Json& body, Grid* snapshot) {
+        if (op == "halt") return teleop_.Release(body);
         if (op == "cancel") return Cancel();
+        if (op == "no_goal") teleop_.Halt("停止服务");
         if (busy_ || owned_) throw Invalid("已有导航任务，请先取消或等待结束");
         if (op == "no_goal") return;
         if (op == "idle") {
@@ -436,7 +454,14 @@ private:
             return;
         }
         Update();
+        if (op == "arm" || op == "drive") {
+            if (!can_drive_) throw Invalid("遥控未就绪，请检查建图、点云和速度桥控制权");
+            if (op == "arm") return teleop_.Arm(body);
+            return teleop_.Drive(body);
+        }
         if (op == "save") {
+            if (teleop_.Held() || (console_.Manual() && forwarding_))
+                throw Invalid("请先停止遥控并确认机器人停稳");
             if (!snapshot || !console_.Mapping() || !map_source_ || !rasters_["map"].grid.width ||
                 Steady::now() - info_seen_ > 3s) throw Invalid("请等待建图数据就绪");
             *snapshot = rasters_["map"].grid;
@@ -470,6 +495,7 @@ private:
     }
 
     Console& console_;
+    Teleop teleop_;
     tf2_ros::Buffer tf_;
     tf2_ros::TransformListener listener_;
     std::vector<rclcpp::SubscriptionBase::SharedPtr> subscriptions_;
@@ -483,6 +509,7 @@ private:
     Time cloud_seen_, info_seen_, match_seen_, plan_seen_, footprint_seen_, bridge_seen_, goal_sent_, cancel_sent_;
     bool map_source_ = false, stack_present_ = false, bridge_ready_ = false, localized_ = false, nav_ = false;
     bool busy_ = false, owned_ = false, canceling_ = false, can_init_ = false, can_goal_ = false;
+    bool can_drive_ = false, bridge_free_ = false, forwarding_ = false;
     uint64_t tick_ = 0, sequence_ = 0;
     Json footprint_, task_ = {{"state", "idle"}};
     std::string bridge_;

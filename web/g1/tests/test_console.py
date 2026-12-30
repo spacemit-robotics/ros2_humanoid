@@ -21,7 +21,7 @@ import urllib.request
 import zlib
 
 from geometry_msgs.msg import Point32, PolygonStamped, PoseStamped
-from geometry_msgs.msg import PoseWithCovarianceStamped, TransformStamped
+from geometry_msgs.msg import PoseWithCovarianceStamped, TransformStamped, Twist
 from launch import LaunchContext
 from map_msgs.msg import OccupancyGridUpdate
 from nav2_msgs.action import NavigateToPose
@@ -31,7 +31,7 @@ import rclpy
 from rclpy.action import ActionServer, CancelResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
-from rclpy.qos import DurabilityPolicy, QoSProfile
+from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from rtabmap_msgs.msg import Info
 from sensor_msgs.msg import PointCloud2, PointField
 from std_msgs.msg import String
@@ -68,7 +68,9 @@ def setup_database(path):
 class MockRobot:
     """Never publish velocity or connect to a real navigation server."""
 
-    def __init__(self, node):
+    def __init__(self, node, manual=False):
+        self.manual = manual
+        self.status = 'state=RL online=true owner= blocked=false forwarding=false'
         self.node = node
         self.initial = []
         self.goals = []
@@ -89,11 +91,16 @@ class MockRobot:
         self.polygon = node.create_publisher(
             PolygonStamped, '/local_costmap/published_footprint', 1)
         node.create_subscription(PoseWithCovarianceStamped, '/initialpose', self.initial.append, 1)
+        node.create_timer(.1, self.publish)
+        if manual:
+            self.commands = []
+            node.create_subscription(Twist, '/g1_web/teleop_cmd_vel',
+                                     self.commands.append, qos_profile_sensor_data)
+            return
         self.server = ActionServer(
             node, NavigateToPose, '/navigate_to_pose', execute_callback=self.execute,
             cancel_callback=lambda request: CancelResponse.ACCEPT,
             callback_group=ReentrantCallbackGroup())
-        node.create_timer(.1, self.publish)
 
     def execute(self, handle):
         self.goals.append(handle.request.pose)
@@ -125,24 +132,29 @@ class MockRobot:
         m.data = [100 if i % 140 in (0, 139) or i // 140 in (0, 119) else 0
                   for i in range(16800)]
         self.grid.publish(m)
-        m.data = [max(0, 100 - min(i % 140, 139 - i % 140, i // 140, 119 - i // 140) * 10)
-                  for i in range(16800)]
-        self.cost.publish(m)
+        if not self.manual:
+            m.data = [max(0, 100 - min(i % 140, 139 - i % 140, i // 140, 119 - i // 140) * 10)
+                      for i in range(16800)]
+            self.cost.publish(m)
         m.header.frame_id = 'odom'
-        m.data = [int(max(0, 100 - 8 * ((i % 140 - 92)**2 + (i // 140 - 65)**2)**.5))
-                  for i in range(16800)]
-        self.local.publish(m)
+        if not self.manual:
+            m.data = [int(max(0, 100 - 8 * ((i % 140 - 92)**2 + (i // 140 - 65)**2)**.5))
+                      for i in range(16800)]
+            self.local.publish(m)
         cloud = PointCloud2(header=m.header, width=4, height=1, point_step=12, row_step=48)
         cloud.fields = [PointField(name=k, offset=4*i, datatype=7, count=1)
                         for i, k in enumerate('xyz')]
         cloud.data = struct.pack('<12f', 1.1, .25, 1., 1.1, .25, .8, .8, .3, 0., 1., .2, 1.)
         self.cloud.publish(cloud)
+        if self.status:
+            self.bridge.publish(String(data=self.status))
+        self.info.publish(Info(loop_closure_id=5 if self.match else 0))
+        if self.manual:
+            return
         footprint = PolygonStamped(header=m.header)
         footprint.polygon.points = [Point32(x=x, y=y) for x, y in
                                     [(.45, -.25), (.45, .25), (.75, .25), (.75, -.25)]]
         self.polygon.publish(footprint)
-        self.bridge.publish(String(data='state=RL online=true owner= blocked=false'))
-        self.info.publish(Info(loop_closure_id=5 if self.match else 0))
         path = Plan()
         path.header.frame_id = 'map'
         for x, y in [(1.2, 0.), (1., .5), (0., 1.4), (-2., 1.8)]:
@@ -152,11 +164,91 @@ class MockRobot:
         self.plan.publish(path)
 
 
-def test_console():
+def check_manual(api, mock, working):
+    wait_for(lambda: api().get('canDrive'))
+    state = api()
+    assert state['mode'] == 'manual' and working.startswith('manual_')
+    assert not state['canInit'] and not state['canGoal'] and not state['nav']
+    assert state['robot'] and state['odom'] and state['footprint'] is None
+    assert set(state['layers']) == {'cloud', 'map'}
+    pose = dict(x=-1., y=1., yaw=1.)
+    api('goal', pose, 409)
+    api('initial', pose, 409)
+    arm = dict(working=working, speed=dict(linear=.4, angular=.7), direction='left')
+    api('arm', dict(arm, working='stale'), 409)
+    api('arm', dict(arm, speed='fast'), 409)
+    for linear, angular in [(.09, .7), (.71, .7), (.4, .29), (.4, 1.01),
+                            (None, .7), (.4, True), ('0.4', .7)]:
+        api('arm', dict(arm, speed=dict(linear=linear, angular=angular)), 409)
+    api('arm', dict(arm, direction='invalid'), 409)
+    api('drive', dict(working=working, lease='unknown'), 409)
+    assert not mock.commands
+
+    def moving(command):
+        return (command.linear.x, command.linear.y, command.angular.z)
+
+    def press(direction, linear=.4, angular=.7):
+        speed = dict(linear=linear, angular=angular)
+        token = api('arm', dict(arm, direction=direction, speed=speed))
+        req = dict(token, working=working)
+        before = len(mock.commands)
+        api('drive', req)
+        wait_for(lambda: len(mock.commands) > before)
+        return req
+
+    def stopped():
+        wait_for(lambda: moving(mock.commands[-1]) == (0., 0., 0.), seconds=2)
+
+    for direction, velocity in [('left', (0., .4, 0.)), ('right', (0., -.4, 0.)),
+                                ('forward', (.4, 0., 0.)), ('back', (-.4, 0., 0.)),
+                                ('turnLeft', (0., 0., .7)), ('turnRight', (0., 0., -.7))]:
+        req = press(direction)
+        assert moving(mock.commands[-1]) == velocity
+        api('halt', req)
+        stopped()
+        api('drive', req, 409)
+    for direction, velocity in [('forward', (.7, 0., 0.)), ('turnRight', (0., 0., -1.))]:
+        req = press(direction, linear=.7, angular=1.)
+        assert moving(mock.commands[-1]) == velocity
+        api('halt', req)
+        stopped()
+    req = press('right', linear=.1)
+    assert moving(mock.commands[-1]) == (0., -.1, 0.)
+    api('arm', arm, 409)
+    api('save', dict(working=working, name='in_motion'), 409)
+    stopped()  # No more heartbeats, even if the browser never sends a release.
+    api('drive', req, 409)
+    req = press('turnLeft', angular=.3)
+    assert moving(mock.commands[-1]) == (0., 0., .3)
+    api('halt', {})
+    stopped()
+    api('drive', req, 409)
+    ready = mock.status
+    mock.status = 'state=RL online=true owner=tui blocked=false forwarding=false'
+    wait_for(lambda: not api()['canDrive'])
+    api('arm', arm, 409)
+    mock.status = ready
+    wait_for(lambda: api()['canDrive'])
+    req = press('left')
+    mock.status = 'state=RL online=true owner= blocked=true forwarding=false'
+    stopped()
+    mock.status = ready
+    wait_for(lambda: api()['canDrive'])
+    api('drive', req, 409)
+    api('save', dict(working=working, name='手动建图'))
+    req = press('forward')
+    api('stop', {})
+    stopped()
+    api('drive', req, 409)
+    assert not mock.initial and not mock.goals
+
+
+@pytest.mark.parametrize('manual', [False, True])
+def test_console(manual):
     executable = os.environ['G1_WEB_EXECUTABLE']
     assets = Path(__file__).resolve().parents[1] / 'static'
     os.environ['ROS_LOCALHOST_ONLY'] = '1'
-    os.environ['ROS_DOMAIN_ID'] = str(120 + os.getpid() % 80)
+    os.environ['ROS_DOMAIN_ID'] = str(120 + (os.getpid() + int(manual)) % 80)
     with tempfile.TemporaryDirectory() as home, socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         port = str(sock.getsockname()[1])
@@ -208,51 +300,55 @@ esac
             assert api('maps', {})['selected'] == 'g1_rgbd_map'
             assert api('logs', {})
             wait_for(lambda: api()['stack'] == 'inactive')
-            api('start', dict(mode='unsupported'), 409)
-            api('start', dict(mode='localization', selected='old'), 409)
-            api('start', {})
-            wait_for(lambda: api()['stack'] == 'active')
-            assert api()['mode'] == 'localization'
-            api('map', dict(action='archive', name='g1_rgbd_map'), 409)
-            api('save', dict(name='invalid'), 409)
-            api('start', {}, 409)
-            api('stop', {})
-            wait_for(lambda: api()['stack'] == 'inactive')
-            api('map', dict(action='backup', name='g1_rgbd_map', dest='../test'), 409)
-            api('map', dict(action='archive', name='g1_rgbd_map'))
-            assert (root / 'trash/g1_rgbd_map.db').is_file()
-            assert not api()['selected'] and 'preview' not in api()['layers']
-            api('start', dict(mode='localization'), 409)
-            api('map', dict(action='restore', name='g1_rgbd_map'))
-            assert (root.parent / 'g1_rgbd_map.db').is_file()
-            api('map', dict(action='backup', name='g1_rgbd_map', dest='测试'))
-            api('map', dict(action='rename', name='测试', dest='copy'))
-            api('map', dict(action='archive', name='copy'))
-            assert api('maps', {})['files'][1]['trash']
-            assert not api('maps', {})['files'][0]['dictionary']
-            api('map', dict(action='restore', name='copy'))
-            api('map', dict(action='select', name='copy'))
-            assert api()['selected'] == 'copy'
-            rev = api('maps', {})['files'][1]['revision']
-            api('map', dict(action='purge', name='copy', revision=rev), 409)
-            api('map', dict(action='archive', name='copy'))
-            assert not api()['selected']
-            deleted = root / 'trash/copy.db'
-            assert deleted.is_file() and not (root / 'maps/copy.db').exists()
-            api('map', dict(action='backup', name='g1_rgbd_map', dest='copy'), 409)
-            api('map', dict(action='purge', name='copy', revision=rev), 409)
-            assert deleted.is_file()
-            rev = api('maps', {})['files'][1]['revision']
-            api('map', dict(action='purge', name='copy', revision=rev))
-            assert not deleted.exists()
-            api('map', dict(action='purge', name='copy', revision=rev), 409)
-            assert len(api('logs', {})) == 2
-            api('clear', {})
-            assert len(api('logs', {})) == 1
-            api('start', dict(mode='mapping'))
+            if not manual:
+                api('start', dict(mode='unsupported'), 409)
+                api('start', dict(mode='localization', selected='old'), 409)
+                api('start', {})
+                wait_for(lambda: api()['stack'] == 'active')
+                assert api()['mode'] == 'localization'
+                api('map', dict(action='archive', name='g1_rgbd_map'), 409)
+                api('save', dict(name='invalid'), 409)
+                api('start', {}, 409)
+                api('stop', {})
+                wait_for(lambda: api()['stack'] == 'inactive')
+                api('map', dict(action='backup', name='g1_rgbd_map', dest='../test'), 409)
+                api('map', dict(action='archive', name='g1_rgbd_map'))
+                assert (root / 'trash/g1_rgbd_map.db').is_file()
+                assert not api()['selected'] and 'preview' not in api()['layers']
+                api('start', dict(mode='localization'), 409)
+                api('map', dict(action='restore', name='g1_rgbd_map'))
+                assert (root.parent / 'g1_rgbd_map.db').is_file()
+                api('map', dict(action='backup', name='g1_rgbd_map', dest='测试'))
+                api('map', dict(action='rename', name='测试', dest='copy'))
+                api('map', dict(action='archive', name='copy'))
+                assert api('maps', {})['files'][1]['trash']
+                assert not api('maps', {})['files'][0]['dictionary']
+                api('map', dict(action='restore', name='copy'))
+                api('map', dict(action='select', name='copy'))
+                assert api()['selected'] == 'copy'
+                rev = api('maps', {})['files'][1]['revision']
+                api('map', dict(action='purge', name='copy', revision=rev), 409)
+                api('map', dict(action='archive', name='copy'))
+                assert not api()['selected']
+                deleted = root / 'trash/copy.db'
+                assert deleted.is_file() and not (root / 'maps/copy.db').exists()
+                api('map', dict(action='backup', name='g1_rgbd_map', dest='copy'), 409)
+                api('map', dict(action='purge', name='copy', revision=rev), 409)
+                assert deleted.is_file()
+                rev = api('maps', {})['files'][1]['revision']
+                api('map', dict(action='purge', name='copy', revision=rev))
+                assert not deleted.exists()
+                api('map', dict(action='purge', name='copy', revision=rev), 409)
+                assert len(api('logs', {})) == 2
+                api('clear', {})
+                assert len(api('logs', {})) == 1
+            api('start', dict(mode='manual' if manual else 'mapping'))
             wait_for(lambda: api()['stack'] == 'active')
             working = api()['working']
-            assert api()['mode'] == 'mapping' and working.startswith('slam_')
+            if not manual:
+                assert api()['mode'] == 'mapping' and working.startswith('slam_')
+                speed = dict(linear=.4, angular=.7)
+                api('arm', dict(working=working, speed=speed, direction='left'), 409)
             assert (root / 'mapping').read_text().strip() == working
             db = root / 'maps' / (working + '.db')
             setup_database(db)
@@ -260,7 +356,7 @@ esac
             api('map', dict(action='backup', name=working, dest='invalid'), 409)
             rclpy.init()
             node = rclpy.create_node('web_test_robot')
-            mock = MockRobot(node)
+            mock = MockRobot(node, manual)
 
             def backup(request, response):
                 shutil.copyfile(db, str(db) + '.back')
@@ -271,6 +367,10 @@ esac
             executor.add_node(node)
             thread = threading.Thread(target=executor.spin, daemon=True)
             thread.start()
+            if manual:
+                check_manual(api, mock, working)
+                assert (root / 'maps/手动建图.db').is_file()
+                return
             wait_for(lambda: api().get('canGoal'))
             assert api()['tracking'] and not api()['matched'] and not api()['canInit']
             pose = dict(x=-1., y=1., yaw=1.)
@@ -359,7 +459,7 @@ def test_mapping_planner(tmp_path, monkeypatch):
     assert yaml.safe_load(rewritten.read_text()) == expected
 
 
-@pytest.mark.parametrize('mapping', [False, True])
+@pytest.mark.parametrize('mapping', ['', 'slam', 'manual'])
 def test_navigation_script(tmp_path, mapping):
     """Check the supervised launch command lines using only stand-ins."""
     script = Path(__file__).resolve().parents[1] / 'systemd/navigation.sh'
@@ -372,8 +472,9 @@ def test_navigation_script(tmp_path, mapping):
     root = tmp_path / '.ros/g1_web'
     (root / 'maps').mkdir(parents=True)
     if mapping:
-        (root / 'mapping').write_text('slam_20261230_120000\n')
-        database = root / 'maps/slam_20261230_120000.db'
+        name = mapping + '_20261230_120000'
+        (root / 'mapping').write_text(name + '\n')
+        database = root / 'maps' / (name + '.db')
     else:
         (root / 'selected').write_text('copy\n')
         database = root / 'maps/copy.db'
@@ -387,19 +488,26 @@ def test_navigation_script(tmp_path, mapping):
     proc = subprocess.Popen(['/bin/bash', str(script)], start_new_session=True, env=env)
     try:
         log = tmp_path / 'commands'
-        wait_for(lambda: log.exists() and len(log.read_text().splitlines()) == 5, seconds=4)
+        count = 4 if mapping == 'manual' else 5
+        wait_for(lambda: log.exists() and len(log.read_text().splitlines()) == count, seconds=4)
         lines = log.read_text()
         assert 'g1_cmd_vel_bridge.launch.py' in lines and 'control_release_timeout_s:=20' in lines
         assert 'g1_fact_tf.launch.py' in lines and 'start_odom.sh' in lines
         if mapping:
             assert 'g1_rgbd_slam.launch.py database_path:=' + str(database) in lines
             assert 'localization:=' not in lines
-            assert 'g1_rgbd_nav2.launch.py mapping:=true' in lines
+            if mapping == 'manual':
+                assert 'cmd_vel_topic:=/g1_web/teleop_cmd_vel' in lines
+                assert 'g1_rgbd_nav2.launch.py' not in lines
+            else:
+                assert 'g1_rgbd_nav2.launch.py mapping:=true' in lines
         else:
             prefix = 'g1_rgbd_slam.launch.py localization:=true database_path:='
             assert prefix + str(database) in lines
             assert 'mapping:=true' not in lines
-        assert 'g1_rgbd_nav2.launch.py' in lines
+        if mapping != 'manual':
+            assert 'g1_rgbd_nav2.launch.py' in lines
+            assert 'cmd_vel_topic:=' not in lines
     finally:
         if proc.poll() is None:
             proc.send_signal(signal.SIGTERM)

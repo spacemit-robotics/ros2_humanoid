@@ -24,6 +24,7 @@ public:
     using Executor = std::function<void(const std::string&, const Json&, Grid*)>;
     void Process(const Executor& execute);
     bool Mapping();
+    bool Manual();
     std::function<void()> backup;
     Log log;
 

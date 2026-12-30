@@ -38,6 +38,7 @@ Console::Console(const fs::path& root, const fs::path& assets, bool managed) : l
     assets_["/favicon.ico"] = {"", "image/x-icon", 204};
     assets_["/"] = {ReadFile(assets / "index.html"), "text/html; charset=utf-8"};
     assets_["/app.js"] = {ReadFile(assets / "app.js"), "text/javascript; charset=utf-8"};
+    assets_["/teleop.js"] = {ReadFile(assets / "teleop.js"), "text/javascript; charset=utf-8"};
     assets_["/style.css"] = {ReadFile(assets / "style.css"), "text/css; charset=utf-8"};
     revision_ =
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
@@ -139,6 +140,11 @@ bool Console::Mapping() {
     return stack_ == "active" && !mapping_name_.empty();
 }
 
+bool Console::Manual() {
+    std::lock_guard<std::mutex> guard(data_);
+    return stack_ == "active" && mapping_name_.rfind("manual_", 0) == 0;
+}
+
 void Console::Process(const Executor& execute) {
     std::lock_guard<std::mutex> guard(queue_);
     if (pending_) {
@@ -158,7 +164,8 @@ Response Console::Handle(const Request& req) {
             snapshot["stack"] = stack_;
             bool mapping = !mapping_name_.empty() &&
                 (stack_ == "active" || stack_ == "activating" || stack_ == "deactivating");
-            snapshot["mode"] = mapping ? "mapping" : "localization";
+            snapshot["mode"] = !mapping ? "localization" :
+                (mapping_name_.rfind("manual_", 0) == 0 ? "manual" : "mapping");
             snapshot["working"] = mapping ? mapping_name_ : "";
             Json meta = Json::object();
             for (const auto& [name, layer] : layers_) {
@@ -215,18 +222,29 @@ Response Console::Api(const std::string& op, const Json& body, const std::string
         log.Write(peer + " 清理历史日志");
         return {"{}"};
     }
-    // A running SQLite backup must never prevent an operator from canceling a goal.
-    if (op == "cancel") {
+    // A running SQLite backup must never prevent an operator from stopping motion.
+    if (op == "cancel" || op == "halt") {
         Command(op, body);
-        log.Write(peer + " 请求取消导航");
+        if (op == "cancel") log.Write(peer + " 请求取消导航");
         return {"{}"};
     }
     std::unique_lock<std::mutex> serial(operations_, std::try_to_lock);
     if (!serial) throw Invalid("其他操作进行中，请稍后重试");
     if (op == "maps") return {maps_.List().dump()};
     if (op == "preview") return {maps_.Preview(body.at("name")).Render("map").bytes, "image/png"};
-    if (op == "save") {
-        if (!Mapping()) throw Invalid("仅在边建图边导航模式下可以保存新地图");
+    if (op == "arm" || op == "drive") {
+        if (!Manual() || body.at("working") != mapping_name_)
+            throw Invalid("请先在建图页启动独立建图服务");
+        // Arming reserves one press without publishing. A delayed HTTP response cannot start motion.
+        if (op == "arm") {
+            const auto lease = std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+            Command(op, {{"peer", peer}, {"lease", lease}, {"direction", body.at("direction")},
+                {"speed", body.at("speed")}});
+            return {Json{{"lease", lease}}.dump()};
+        }
+        Command(op, {{"peer", peer}, {"lease", body.at("lease")}});
+    } else if (op == "save") {
+        if (!Mapping()) throw Invalid("请先启动建图或边建图边导航");
         if (body.contains("working") && body.at("working") != mapping_name_)
             throw Invalid("建图会话已变化，请重新确认");
         const std::string name = body.at("name");
@@ -274,7 +292,8 @@ Response Console::Api(const std::string& op, const Json& body, const std::string
         if (start) mapping_name_ = working;
         stack_ = start ? "activating" : "deactivating";
         auto name = mapping_name_.empty() ? selected_ : mapping_name_;
-        log.Write(peer + (start ? " 启动导航 " : " 停止导航 ") + name);
+        auto service = mapping_name_.rfind("manual_", 0) == 0 ? "独立建图 " : "导航 ";
+        log.Write(peer + (start ? " 启动" : " 停止") + service + name);
     } else if (op == "goal" || op == "initial") {
         {
             std::lock_guard<std::mutex> guard(data_);
