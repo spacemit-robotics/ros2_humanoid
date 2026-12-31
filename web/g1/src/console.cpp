@@ -46,6 +46,7 @@ Console::Console(const fs::path& root, const fs::path& assets, bool managed) : l
     Preview();
     if (managed) {
         mapping_name_ = maps_.MappingName();
+        controller_ = maps_.Controller();
         stack_ = "unknown";
         monitor_ = std::thread([this] { Monitor(); });
     }
@@ -145,6 +146,12 @@ bool Console::Manual() {
     return stack_ == "active" && mapping_name_.rfind("manual_", 0) == 0;
 }
 
+bool Console::ControllerReady(const std::string& active) {
+    std::lock_guard<std::mutex> guard(data_);
+    // External stacks are configured by their own launcher, independently of the Web preference.
+    return stack_ != "active" || controller_ == active;
+}
+
 void Console::Process(const Executor& execute) {
     std::lock_guard<std::mutex> guard(queue_);
     if (pending_) {
@@ -161,6 +168,7 @@ Response Console::Handle(const Request& req) {
         if (req.path == "/api/state") {
             Json snapshot = state_;
             snapshot["selected"] = selected_;
+            snapshot["controller"] = controller_;
             snapshot["stack"] = stack_;
             bool mapping = !mapping_name_.empty() &&
                 (stack_ == "active" || stack_ == "activating" || stack_ == "deactivating");
@@ -279,20 +287,26 @@ Response Console::Api(const std::string& op, const Json& body, const std::string
                 throw Invalid("当前导航服务状态不支持此操作");
         }
         const auto mode = body.value("mode", "localization");
+        const auto controller = body.value("controller", "rpp");
         std::string working;
         if (start) {
+            if (mode == "manual" && body.contains("controller"))
+                throw Invalid("独立建图不使用导航控制器");
             if (mode == "localization" && body.contains("selected") && body.at("selected") != maps_.Selected())
                 throw Invalid("已选地图发生变化，请刷新后确认");
-            working = maps_.Prepare(mode);
+            working = maps_.Prepare(mode, controller);
         }
         int rc = std::system(start ? "systemctl --user start --no-block g1-navigation.service"
                                     : "systemctl --user stop --no-block g1-navigation.service");
         if (rc != 0) throw Invalid("无法控制 systemd 用户服务");
         std::lock_guard<std::mutex> guard(data_);
-        if (start) mapping_name_ = working;
+        if (start) {
+            mapping_name_ = working;
+            if (mode != "manual") controller_ = controller;
+        }
         stack_ = start ? "activating" : "deactivating";
         auto name = mapping_name_.empty() ? selected_ : mapping_name_;
-        auto service = mapping_name_.rfind("manual_", 0) == 0 ? "独立建图 " : "导航 ";
+        auto service = mapping_name_.rfind("manual_", 0) == 0 ? "独立建图 " : "导航 [" + controller_ + "] ";
         log.Write(peer + (start ? " 启动" : " 停止") + service + name);
     } else if (op == "goal" || op == "initial") {
         {

@@ -7,10 +7,19 @@ endif()
 
 find_package(ament_cmake REQUIRED)
 find_package(geometry_msgs REQUIRED)
+find_package(nav2_core REQUIRED)
+find_package(nav2_costmap_2d REQUIRED)
+find_package(nav2_util REQUIRED)
 find_package(nav_msgs REQUIRED)
+find_package(pluginlib REQUIRED)
+find_package(rcl_interfaces REQUIRED)
 find_package(rclcpp REQUIRED)
+find_package(rclcpp_lifecycle REQUIRED)
+find_package(rtabmap_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
+find_package(std_srvs REQUIRED)
 find_package(tf2 REQUIRED)
+find_package(tf2_geometry_msgs REQUIRED)
 find_package(tf2_ros REQUIRED)
 find_path(ZMQ_INCLUDE_DIR zmq.h REQUIRED)
 find_library(ZMQ_LIBRARY zmq REQUIRED)
@@ -158,13 +167,27 @@ ament_target_dependencies(fastlio_odom_converter_node
   tf2_ros
 )
 
+# The simulator exports its own controller from libg1_omni_controller in the same SDK prefix.
+add_library(humanoid_g1_omni_controller SHARED src/g1/g1_omni_controller.cpp)
+target_compile_features(humanoid_g1_omni_controller PRIVATE cxx_std_17)
+ament_target_dependencies(humanoid_g1_omni_controller
+  geometry_msgs nav2_core nav2_costmap_2d nav2_util nav_msgs pluginlib
+  rclcpp rclcpp_lifecycle tf2 tf2_geometry_msgs tf2_ros)
+pluginlib_export_plugin_description_file(nav2_core g1_omni_controller.xml)
+install(TARGETS humanoid_g1_omni_controller LIBRARY DESTINATION lib)
+
+add_executable(g1_localization_node src/g1/g1_localization_node.cpp)
+target_compile_features(g1_localization_node PRIVATE cxx_std_17)
+ament_target_dependencies(g1_localization_node geometry_msgs rcl_interfaces rclcpp rtabmap_msgs std_msgs std_srvs)
+
 add_subdirectory(web/g1)
 
 install(TARGETS g1_cmd_vel_bridge_node humanoid_nav_rl_bridge_node humanoid_cmd_vel_hmi_node
-  humanoid_head_tf_node g1_body_tf_node tf_to_odom_node fastlio_odom_converter_node
+  humanoid_head_tf_node g1_body_tf_node tf_to_odom_node fastlio_odom_converter_node g1_localization_node
   DESTINATION lib/${PROJECT_NAME}
 )
 install(PROGRAMS
+  scripts/g1/g1_nav2_startup.py
   scripts/linglong/asr_action_control.py
   scripts/linglong/asr_action_control_websocket.py
   DESTINATION lib/${PROJECT_NAME}
@@ -202,6 +225,17 @@ install(FILES scripts/linglong/ZMQ_ACTIONS.md
 
 if(BUILD_TESTING)
   find_package(ament_cmake_pytest REQUIRED)
+  add_executable(test_g1_omni_controller tests/g1/test_g1_omni_controller.cpp)
+  target_compile_features(test_g1_omni_controller PRIVATE cxx_std_17)
+  target_include_directories(test_g1_omni_controller PRIVATE src/g1)
+  ament_target_dependencies(test_g1_omni_controller geometry_msgs nav2_costmap_2d)
+  add_test(NAME g1_omni_controller COMMAND test_g1_omni_controller)
+  ament_add_pytest_test(g1_nav2_startup tests/g1/test_g1_nav2_startup.py
+    TIMEOUT 45 ENV "ROS_LOCALHOST_ONLY=1")
+  ament_add_pytest_test(g1_localization tests/g1/test_g1_localization.py
+    TIMEOUT 45
+    ENV "G1_LOCALIZATION_EXECUTABLE=$<TARGET_FILE:g1_localization_node>" "ROS_LOCALHOST_ONLY=1"
+  )
   ament_add_pytest_test(g1_web web/g1/tests/test_console.py
     TIMEOUT 80
     ENV "G1_WEB_EXECUTABLE=$<TARGET_FILE:g1_navigation_web>" "ROS_LOCALHOST_ONLY=1"

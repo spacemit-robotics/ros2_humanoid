@@ -111,6 +111,13 @@
                         <button id="localization" aria-pressed="true" disabled>加载已有地图</button>
                         <button id="slam" aria-pressed="false" disabled>边建图边导航</button>
                     </div>
+                    <label id="controllerRow" for="controller">
+                        导航控制器
+                        <select id="controller" disabled>
+                            <option value="rpp">RPP · 纯追踪</option>
+                            <option value="omni">G1 全向 · 支持横移</option>
+                        </select>
+                    </label>
                     <div class="row library">
                         <svg><use href="#i-folder" /></svg>
                         <span id="sessionName">等待地图</span>
@@ -236,6 +243,8 @@
                     <dl>
                         <dt id="locLabel">RTAB-Map 定位</dt>
                         <dd id="loc">—</dd>
+                        <dt id="algorithmLabel">定位算法</dt>
+                        <dd id="algorithm">—</dd>
                         <dt>里程计 / TF</dt>
                         <dd id="tf">—</dd>
                         <dt>障碍点云</dt>

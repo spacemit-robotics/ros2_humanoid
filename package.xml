@@ -10,11 +10,17 @@
   <buildtool_depend>ament_cmake</buildtool_depend>
 
   <depend>geometry_msgs</depend>
+  <depend>nav2_core</depend>
+  <depend>nav2_costmap_2d</depend>
+  <depend>nav2_util</depend>
   <depend>nav_msgs</depend>
+  <depend>pluginlib</depend>
   <depend>rclcpp</depend>
+  <depend>rclcpp_lifecycle</depend>
   <depend>std_msgs</depend>
   <depend>std_srvs</depend>
   <depend>tf2</depend>
+  <depend>tf2_geometry_msgs</depend>
   <depend>tf2_ros</depend>
   <build_depend>libzmq3-dev</build_depend>
   <build_depend>nlohmann-json3-dev</build_depend>
@@ -23,6 +29,8 @@
   <exec_depend>python3-numpy</exec_depend>
   <exec_depend>python3-opencv</exec_depend>
   <exec_depend>rclpy</exec_depend>
+  <exec_depend>lifecycle_msgs</exec_depend>
+  <exec_depend>tf2_ros_py</exec_depend>
   <depend>sensor_msgs</depend>
   <depend>action_msgs</depend>
   <depend>map_msgs</depend>
@@ -42,6 +50,8 @@
   <exec_depend>nav2_common</exec_depend>
   <exec_depend>nav2_navfn_planner</exec_depend>
   <exec_depend>nav2_regulated_pure_pursuit_controller</exec_depend>
+  <exec_depend>nav2_theta_star_planner</exec_depend>
+  <exec_depend>nav2_velocity_smoother</exec_depend>
   <exec_depend>rtabmap_odom</exec_depend>
   <exec_depend>rtabmap_slam</exec_depend>
   <exec_depend>rtabmap_util</exec_depend>
@@ -49,7 +59,6 @@
   <test_depend>ament_cmake_pytest</test_depend>
   <test_depend>python3-aiohttp</test_depend>
   <test_depend>tf2_msgs</test_depend>
-  <test_depend>tf2_ros_py</test_depend>
   <test_depend>ament_lint_auto</test_depend>
   <test_depend>ament_lint_common</test_depend>
 

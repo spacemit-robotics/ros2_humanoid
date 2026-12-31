@@ -8,6 +8,7 @@
 #include <nav_msgs/msg/occupancy_grid.hpp>
 #include <nav_msgs/msg/path.hpp>
 #include <rcl_interfaces/msg/log.hpp>
+#include <rcl_interfaces/srv/get_parameters.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_action/rclcpp_action.hpp>
 #include <rtabmap_msgs/msg/info.hpp>
@@ -31,6 +32,7 @@
 #include <vector>
 
 #include "console.hpp"
+#include "g1_localization_match.hpp"
 #include "teleop.hpp"
 
 namespace g1_web {
@@ -48,6 +50,7 @@ using Info = rtabmap_msgs::msg::Info;
 using Action = nav2_msgs::action::NavigateToPose;
 using Handle = rclcpp_action::ClientGoalHandle<Action>;
 using Status = action_msgs::msg::GoalStatusArray;
+using Parameters = rcl_interfaces::srv::GetParameters;
 
 double Round(double number) {
     return std::round(number * 1000) / 1000;
@@ -101,6 +104,7 @@ public:
         : Node("g1_navigation_web"), console_(console), teleop_(*this, console.log),
             tf_(get_clock()), listener_(tf_, this, false) {
         action_ = rclcpp_action::create_client<Action>(this, "/navigate_to_pose");
+        controller_params_ = create_client<Parameters>("/controller_server/get_parameters");
         // Wait for RTAB-Map in the HTTP worker. The ROS executor must keep processing the response and TF.
         using Backup = std_srvs::srv::Empty;
         auto client = create_client<Backup>("/rtabmap/backup");
@@ -168,18 +172,35 @@ public:
             });
         Listen<Info>("/info", latest, [this](const Info& msg) {
             info_seen_ = Steady::now();
-            if (msg.loop_closure_id > 0 || msg.proximity_detection_id > 0 || msg.landmark_id > 0)
-                match_seen_ = info_seen_;
+            if (g1_localization::Matched(msg, initial_stamp_)) match_seen_ = info_seen_;
         });
         Listen<PoseMsg>("/localization_pose", latest, [this](const PoseMsg& msg) {
-            if (msg.header.frame_id == "map" && msg.pose.covariance[0] < 1.0 && msg.pose.covariance[7] < 1.0 &&
-                msg.pose.covariance[35] < 1.0)
-                match_seen_ = Steady::now();
+            if (g1_localization::Matched(msg, initial_stamp_)) match_seen_ = Steady::now();
         });
+        Listen<PoseMsg>("/initialpose", 1, [this](const PoseMsg& msg) {
+            if (msg.header.frame_id != "map" && !msg.header.frame_id.empty()) return;
+            auto stamp = g1_localization::Stamp(msg.header.stamp);
+            if (stamp && stamp == initial_stamp_) return;  // Already reset by this console.
+            initial_stamp_ = stamp ? stamp : now().nanoseconds();
+            match_seen_ = {};
+        });
+        Listen<std_msgs::msg::String>(
+            "/g1/localization/status", latest, [this](const std_msgs::msg::String& msg) {
+                static const std::map<std::string, std::string> labels{{"waiting", "等待参数服务"},
+                    {"sift", "SIFT"}, {"orb", "GFTT + ORB"}, {"to_sift", "切换至 SIFT"},
+                    {"to_orb", "切换至 GFTT + ORB"}, {"error", "参数确认失败，将重试"}};
+                const auto it = labels.find(msg.data);
+                if (it == labels.end()) return;
+                algorithm_seen_ = Steady::now();
+                if (algorithm_ == msg.data) return;
+                algorithm_ = msg.data;
+                console_.log.Write("RTAB-Map 定位算法 · " + it->second, algorithm_ == "error" ? "WARN" : "INFO");
+            });
         Listen<rcl_interfaces::msg::Log>(
             "/rosout", rclcpp::QoS(20).best_effort(), [this](const rcl_interfaces::msg::Log& msg) {
                 using Event = rcl_interfaces::msg::Log;
-                static const std::unordered_set<std::string> sources{"rtabmap", "g1_rgbd_obstacles",
+                static const std::unordered_set<std::string> sources{"rtabmap", "g1_localization",
+                    "g1_nav2_startup", "lifecycle_manager_navigation", "g1_rgbd_obstacles",
                     "g1_cmd_vel_bridge", "fastlio_odom_converter_node", "controller_server", "planner_server",
                     "bt_navigator", "behavior_server", "local_costmap.local_costmap",
                     "global_costmap.global_costmap", "velocity_smoother"};
@@ -285,6 +306,34 @@ private:
         return true;
     }
 
+    void CheckController(bool nav, Time time) {
+        if (!nav || time - controller_seen_ > 5s) active_controller_.clear();
+        if (time < next_check_) return;
+        next_check_ = time + 2s;
+        // Only one outstanding request. Never block TF, control or cancellation callbacks.
+        controller_params_->prune_pending_requests();
+        if (!nav || !controller_params_->service_is_ready()) return;
+        auto request = std::make_shared<Parameters::Request>();
+        request->names = {"FollowPath.plugin"};
+        controller_params_->async_send_request(request, [this](rclcpp::Client<Parameters>::SharedFuture result) {
+            const auto reply = result.get();
+            if (reply->values.size() != 1) return;
+            const auto& plugin = reply->values.front().string_value;
+            std::string active = "other";
+            if (plugin == "humanoid::G1OmniController")
+                active = "omni";
+            else if (plugin == "nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController")
+                active = "rpp";
+            if (active_controller_ != active) {
+                const bool matches = console_.ControllerReady(active);
+                console_.log.Write("Nav2 FollowPath " + plugin + (matches ? "" : " · 与所选控制器不符"),
+                    matches ? "INFO" : "ERROR");
+            }
+            active_controller_ = active;
+            controller_seen_ = Steady::now();
+        });
+    }
+
     void Update() {
         auto time = Steady::now();
         for (auto it = clouds_.rbegin(); it != clouds_.rend(); ++it) {
@@ -306,7 +355,10 @@ private:
             stack_present_ = map_source_ || count_publishers("/odom") ||
                 count_publishers("/g1_cmd_vel_bridge/status") || count_publishers("/local_costmap/costmap") ||
                 count_publishers("/info");
-            if (!map_source_) match_seen_ = {};
+            if (!map_source_) {
+                match_seen_ = {};
+                initial_stamp_ = 0;
+            }
         }
         for (auto& [name, raster] : rasters_) {
             if (name == "map" ? !map_source_
@@ -326,12 +378,15 @@ private:
         auto odom = Transform("odom");
         bool live = map_source_ && rasters_["map"].grid.width;
         bool nav = action_->action_server_is_ready();
+        CheckController(nav, time);
+        const bool controller_ready = console_.ControllerReady(active_controller_);
         bool bridge = time - bridge_seen_ < 1500ms;
         bool info = time - info_seen_ < 3s;
-        bool matched = time - match_seen_ < 30s;
+        bool matched = match_seen_ != Time{} && time - match_seen_ < g1_localization::kMatchLifetime;
         bool tf = !robot.is_null() && !odom.is_null();
         const bool mapping = console_.Mapping();
         const bool manual = console_.Manual();
+        if (time - algorithm_seen_ > 4s) algorithm_.clear();
         // In incremental SLAM the new graph defines map. There is no prior place to recognize.
         const bool tracking = live && tf && info;
         const bool localized = tracking && !mapping && matched;
@@ -344,9 +399,16 @@ private:
             task_["state"] = "canceling";
             console_.log.Write("目标响应超时，收到回执后将自动取消", "WARN");
         }
-        can_init_ = !mapping && live && initial_->get_subscription_count() && !busy_ && !owned_;
+        can_init_ = !mapping && live && !busy_ && !owned_;
+        if (can_init_) {
+            // The web and registration nodes only observe resets. Require a consumer as well.
+            const auto endpoints = get_subscriptions_info_by_topic("/initialpose");
+            can_init_ = std::any_of(endpoints.begin(), endpoints.end(), [this](const auto& endpoint) {
+                return endpoint.node_name() != get_name() && endpoint.node_name() != "g1_localization";
+            });
+        }
         const bool cloud = time - cloud_seen_ < 1500ms;
-        can_goal_ = !manual && (mapping ? tracking : localized) && nav && bridge && bridge_ready_ &&
+        can_goal_ = !manual && controller_ready && (mapping ? tracking : localized) && nav && bridge && bridge_ready_ &&
             !busy_ && !owned_ && cloud && time - rasters_["local"].received < 2s;
         can_drive_ = manual && !nav && !busy_ && !owned_ && tracking && cloud && bridge_ready_ &&
             time - bridge_seen_ < 600ms && bridge_ == "state=RL" &&
@@ -360,6 +422,8 @@ private:
             {"canDrive", can_drive_}, {"controlling", teleop_.Held()}, {"forwarding", bridge && forwarding_},
             {"busy", busy_ || owned_}, {"owned", owned_}, {"retryCancel", time - cancel_sent_ >= 3s},
             {"task", task_}, {"external", stack_present_},
+            {"localizationAlgorithm", mapping ? "" : algorithm_},
+            {"activeController", active_controller_},
             {"footprint", time - footprint_seen_ < 1s ? footprint_ : Json(nullptr)}};
         if (localized != localized_) {
             localized_ = localized;
@@ -485,8 +549,10 @@ private:
             estimate.pose.covariance[0] = estimate.pose.covariance[7] = 0.25;
             estimate.pose.covariance[35] = 0.06854;
             initial_->publish(estimate);
+            initial_stamp_ = g1_localization::Stamp(estimate.header.stamp);
             match_seen_ = {};
         } else {
+            if (!console_.ControllerReady(active_controller_)) throw Invalid("导航控制器未确认或与所选配置不符");
             if (!can_goal_) throw Invalid("定位、点云、代价地图、Nav2 或速度桥未就绪");
             Send(target, yaw);
         }
@@ -501,6 +567,12 @@ private:
     std::vector<rclcpp::SubscriptionBase::SharedPtr> subscriptions_;
     rclcpp::Publisher<PoseMsg>::SharedPtr initial_;
     rclcpp_action::Client<Action>::SharedPtr action_;
+    rclcpp::Client<Parameters>::SharedPtr controller_params_;
+    Time controller_seen_{}, next_check_{};
+    std::string active_controller_;
+    std::string algorithm_;
+    Time algorithm_seen_{};
+    int64_t initial_stamp_ = 0;
     rclcpp::TimerBase::SharedPtr timer_;
     Handle::SharedPtr handle_;
     std::map<std::string, Raster> rasters_;

@@ -34,7 +34,8 @@ public:
     Grid Preview(const std::string& name) const;
     void Change(const std::string& op, const std::string& name, const std::string& dest,
         const std::string& revision);
-    std::string Prepare(const std::string& mode);
+    std::string Prepare(const std::string& mode, const std::string& controller);
+    std::string Controller() const;
     std::string MappingName() const;
     void Save(const std::string& working, const std::string& dest, const Grid& grid,
         const std::function<void()>& backup);

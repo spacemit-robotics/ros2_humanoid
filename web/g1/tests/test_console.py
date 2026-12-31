@@ -87,6 +87,8 @@ class MockRobot:
         self.cloud = node.create_publisher(PointCloud2, '/camera/obstacles', 1)
         self.plan = node.create_publisher(Plan, '/plan', 1)
         self.info = node.create_publisher(Info, '/info', 1)
+        self.algorithm = node.create_publisher(String, '/g1/localization/status', 1)
+        self.reset = node.create_publisher(PoseWithCovarianceStamped, '/initialpose', 1)
         self.bridge = node.create_publisher(String, '/g1_cmd_vel_bridge/status', 1)
         self.polygon = node.create_publisher(
             PolygonStamped, '/local_costmap/published_footprint', 1)
@@ -148,7 +150,10 @@ class MockRobot:
         self.cloud.publish(cloud)
         if self.status:
             self.bridge.publish(String(data=self.status))
-        self.info.publish(Info(loop_closure_id=5 if self.match else 0))
+        info = Info(loop_closure_id=5 if self.match else 0)
+        info.header.stamp = stamp
+        self.info.publish(info)
+        self.algorithm.publish(String(data='orb' if self.match else 'sift'))
         if self.manual:
             return
         footprint = PolygonStamped(header=m.header)
@@ -300,12 +305,17 @@ esac
             assert api('maps', {})['selected'] == 'g1_rgbd_map'
             assert api('logs', {})
             wait_for(lambda: api()['stack'] == 'inactive')
+            assert api()['controller'] == 'rpp'
+            api('start', dict(mode='localization', controller='unknown'), 409)
+            api('start', dict(mode='manual', controller='omni'), 409)
+            assert not (root / 'controller').exists()
             if not manual:
                 api('start', dict(mode='unsupported'), 409)
                 api('start', dict(mode='localization', selected='old'), 409)
                 api('start', {})
                 wait_for(lambda: api()['stack'] == 'active')
                 assert api()['mode'] == 'localization'
+                assert (root / 'controller').read_text().strip() == 'rpp'
                 api('map', dict(action='archive', name='g1_rgbd_map'), 409)
                 api('save', dict(name='invalid'), 409)
                 api('start', {}, 409)
@@ -342,20 +352,31 @@ esac
                 assert len(api('logs', {})) == 2
                 api('clear', {})
                 assert len(api('logs', {})) == 1
-            api('start', dict(mode='manual' if manual else 'mapping'))
+            start = dict(mode='manual') if manual else dict(mode='mapping', controller='omni')
+            api('start', start)
             wait_for(lambda: api()['stack'] == 'active')
             working = api()['working']
             if not manual:
                 assert api()['mode'] == 'mapping' and working.startswith('slam_')
+                assert api()['controller'] == 'omni'
+                assert (root / 'controller').read_text().strip() == 'omni'
+                api('start', dict(controller='rpp'), 409)
+                assert (root / 'controller').read_text().strip() == 'omni'
                 speed = dict(linear=.4, angular=.7)
                 api('arm', dict(working=working, speed=speed, direction='left'), 409)
+            else:
+                assert not (root / 'controller').exists()
             assert (root / 'mapping').read_text().strip() == working
             db = root / 'maps' / (working + '.db')
             setup_database(db)
             api('save', dict(name='no_grid'), 409)
             api('map', dict(action='backup', name=working, dest='invalid'), 409)
             rclpy.init()
-            node = rclpy.create_node('web_test_robot')
+            node = rclpy.create_node('web_test_robot' if manual else 'controller_server')
+            if not manual:
+                node.declare_parameter(
+                    'FollowPath.plugin',
+                    'nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController')
             mock = MockRobot(node, manual)
 
             def backup(request, response):
@@ -371,8 +392,16 @@ esac
                 check_manual(api, mock, working)
                 assert (root / 'maps/手动建图.db').is_file()
                 return
+            wait_for(lambda: api().get('activeController') == 'rpp' and api()['tracking'])
+            assert not api()['canGoal']
+            api('goal', dict(x=-1., y=1., yaw=1.), 409)
+            assert not mock.goals
+            node.set_parameters([rclpy.parameter.Parameter(
+                'FollowPath.plugin', value='humanoid::G1OmniController')])
             wait_for(lambda: api().get('canGoal'))
+            assert api()['activeController'] == 'omni'
             assert api()['tracking'] and not api()['matched'] and not api()['canInit']
+            assert not api()['localizationAlgorithm']
             pose = dict(x=-1., y=1., yaw=1.)
             api('initial', pose, 409)
             api('save', dict(name='快照', working='stale'), 409)
@@ -393,11 +422,27 @@ esac
             assert db.is_file()
             wait_for(lambda: api().get('canInit') and api().get('cloud'))
             assert api()['live'] and not api()['canGoal']
+            assert api()['localizationAlgorithm'] == 'sift'
             api('goal', pose, 409)
             api('initial', pose)
             wait_for(lambda: mock.initial)
             assert mock.initial[0].header.frame_id == 'map'
             assert mock.initial[0].pose.covariance[0] == .25
+            mock.match = True
+            wait_for(lambda: api()['canGoal'] and api()['localizationAlgorithm'] == 'orb')
+            # RViz and other /initialpose publishers invalidate the previous fix too.
+            mock.match = False
+            wait_for(lambda: api()['localizationAlgorithm'] == 'sift')
+            reset = PoseWithCovarianceStamped()
+            reset.header.frame_id = 'map'
+            reset.header.stamp = node.get_clock().now().to_msg()
+            mock.reset.publish(reset)
+            wait_for(lambda: not api()['matched'])
+            late = Info(loop_closure_id=5)
+            late.header.stamp = mock.initial[0].header.stamp
+            mock.info.publish(late)
+            api('goal', pose, 409)
+            assert not api()['canGoal']
             mock.match = True
             wait_for(lambda: api()['canGoal'])
             assert api()['robot'] == [1.2, 0., 0.]
@@ -439,28 +484,53 @@ esac
             assert process.returncode == 0
 
 
-def test_mapping_planner(tmp_path, monkeypatch):
-    """Limit planning through unknown space only during incremental SLAM."""
+@pytest.mark.parametrize('controller', ['rpp', 'omni'])
+def test_mapping_planner(tmp_path, monkeypatch, controller):
+    """Check both installed profiles and keep incremental SLAM in known space."""
     package = Path(__file__).resolve().parents[3]
     monkeypatch.setattr(tempfile, 'tempdir', str(tmp_path))
     lookup = 'ament_index_python.packages.get_package_share_directory'
-    with patch(lookup, return_value=str(package)):
+    installed = tmp_path / 'share/humanoid'
+    installed.mkdir(parents=True)
+    (installed / 'config').symlink_to(package / 'config/g1')
+    with patch(lookup, return_value=str(installed)):
         launch = runpy.run_path(str(package / 'launch/g1/g1_rgbd_nav2.launch.py'))
-        include = launch['generate_launch_description']().entities[-1]
-    params = dict(include.launch_arguments)['params_file']
-    original = package / 'config/g1/g1_rgbd_nav2_params.yaml'
+        *arguments, include, starter = launch['generate_launch_description']().entities
+    assert dict(include.launch_arguments)['autostart'] == 'false'
+    assert starter.node_executable == 'g1_nav2_startup.py'
     context = LaunchContext()
-    context.launch_configurations.update(params=str(original), mapping='false')
+    if controller == 'omni':
+        context.launch_configurations['controller'] = controller
+    for argument in arguments:
+        argument.execute(context)
+    params = dict(include.launch_arguments)['params_file']
+    suffix = 'omni' if controller == 'omni' else 'params'
+    original = installed / 'config' / f'g1_rgbd_nav2_{suffix}.yaml'
     assert params.perform(context) == str(original)
+    expected = yaml.safe_load(original.read_text())
+    config = expected['controller_server']['ros__parameters']
+    assert not config['use_sim_time']
+    smoother = expected['velocity_smoother']['ros__parameters']
+    if controller == 'omni':
+        assert config['FollowPath']['plugin'] == 'humanoid::G1OmniController'
+        follow = config['FollowPath']
+        assert [follow['cruise_speed'], follow['lateral_speed'], follow['max_yaw_rate']] == [
+            .45, .22, .65]
+        assert smoother['max_velocity'] == [.45, .22, .65]
+        assert smoother['min_velocity'] == [-follow['strafe_drift_speed'], -.22, -.65]
+    else:
+        assert config['FollowPath']['plugin'].endswith('::RegulatedPurePursuitController')
+        assert smoother['max_velocity'][1] == smoother['min_velocity'][1] == 0.
     context.launch_configurations['mapping'] = 'true'
     rewritten = Path(params.perform(context))
-    expected = yaml.safe_load(original.read_text())
     expected['planner_server']['ros__parameters']['GridBased']['allow_unknown'] = False
     assert yaml.safe_load(rewritten.read_text()) == expected
 
 
-@pytest.mark.parametrize('mapping', ['', 'slam', 'manual'])
-def test_navigation_script(tmp_path, mapping):
+@pytest.mark.parametrize('mapping,controller', [
+    ('', None), ('', 'omni'), ('slam', 'omni'), ('slam', 'rpp'), ('manual', 'omni'),
+    ('', 'invalid')])
+def test_navigation_script(tmp_path, mapping, controller):
     """Check the supervised launch command lines using only stand-ins."""
     script = Path(__file__).resolve().parents[1] / 'systemd/navigation.sh'
     prefix = tmp_path / 'spacemit_robot/output/staging'
@@ -485,6 +555,12 @@ def test_navigation_script(tmp_path, mapping):
         command.chmod(0o700)
     env = {'PATH': str(tmp_path), 'HOME': str(tmp_path),
            'FASTRTPS_DEFAULT_PROFILES_FILE': str(profile)}
+    if controller:
+        (root / 'controller').write_text(controller + '\n')
+    if controller == 'invalid':
+        bad = subprocess.run(['/bin/bash', str(script)], env=env, timeout=3)
+        assert bad.returncode != 0 and not (tmp_path / 'commands').exists()
+        return
     proc = subprocess.Popen(['/bin/bash', str(script)], start_new_session=True, env=env)
     try:
         log = tmp_path / 'commands'
@@ -507,6 +583,7 @@ def test_navigation_script(tmp_path, mapping):
             assert 'mapping:=true' not in lines
         if mapping != 'manual':
             assert 'g1_rgbd_nav2.launch.py' in lines
+            assert 'controller:=' + (controller or 'rpp') in lines
             assert 'cmd_vel_topic:=' not in lines
     finally:
         if proc.poll() is None:

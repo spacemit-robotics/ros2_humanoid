@@ -78,7 +78,7 @@ void WriteName(const fs::path& path, const std::string& name) {
     std::ofstream file(temp);
     file << name << '\n';
     file.close();
-    if (!file) throw Invalid("地图配置写入失败");
+    if (!file) throw Invalid("导航配置写入失败");
     fs::rename(temp, path);
 }
 
@@ -197,7 +197,14 @@ std::string Library::MappingName() const {
     return name;
 }
 
-std::string Library::Prepare(const std::string& mode) {
+std::string Library::Controller() const {
+    std::string profile;
+    std::getline(std::ifstream(root_ / "controller"), profile);
+    return profile == "omni" ? "omni" : "rpp";
+}
+
+std::string Library::Prepare(const std::string& mode, const std::string& controller) {
+    if (controller != "rpp" && controller != "omni") throw Invalid("未知导航控制器");
     std::string name;
     if (mode == "mapping" || mode == "manual") {
         if (fs::space(root_).available < 256 * 1024 * 1024) throw Invalid("磁盘空间不足");
@@ -220,6 +227,7 @@ std::string Library::Prepare(const std::string& mode) {
         throw Invalid("未知导航模式");
     }
     WriteName(root_ / "mapping", name);
+    if (mode != "manual") WriteName(root_ / "controller", controller);
     return name;
 }
 

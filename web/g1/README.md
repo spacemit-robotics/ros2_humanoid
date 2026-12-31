@@ -24,11 +24,19 @@ systemctl --user status g1-web.service
 ## 操作
 
 1. 确认相机、MID360、FAST-LIO、速度桥连接文件和现场条件满足原有导航要求。里程计初始化时保持机器人静止。Web 与导航单元使用 `ROS_DOMAIN_ID=73` 和源码目录的 `config/g1/g1_fastdds.xml`。
-2. 在左侧选择「加载已有地图」或「边建图边导航」，再点击「启动导航服务」。切换模式前必须停止导航。托管单元同时管理速度桥（交权超时 20 秒）、固定 TF、里程计、RTAB-Map 和 Nav2。优先使用 `~/start_odom.sh`，缺失时使用包内安装的脚本。启动失败后查看日志，不自动重启运动链路。仅 Web 随开机启动。
+2. 在左侧选择「加载已有地图」或「边建图边导航」，选择导航控制器，再点击「启动导航服务」。切换模式或控制器前先停止导航。托管单元同时管理速度桥（交权超时 20 秒）、固定 TF、里程计、RTAB-Map 和 Nav2。优先使用 `~/start_odom.sh`，缺失时使用包内安装的脚本。启动失败后查看日志，不自动重启运动链路。仅 Web 随开机启动。
 3. 若已在终端分步启动导航，Web 会接入同一 ROS 域。不要重复启动。外部启动时屏幕以实时 `/map` 为准，数据库选择只影响下次托管启动。外部节点由原启动端停止。
 4. 加载已有地图时，在「地图管理」选用数据库。启动参数为 `localization:=true`，等待 RTAB-Map 自动匹配。手动纠偏时点「初始定位」，在地图按下指定位置，朝期望方向拖动。也可以输入 map 系下的 X、Y（米）和朝向（度，逆时针为正）。确认后发布 `/initialpose`，等待新匹配。栅格可见本身不代表定位有效。新建图时参考下节。
 5. 确认机身位置、方向正确并按原流程手动进入可导航的 RL 状态，再选「设置目标」。确认后通过 `/navigate_to_pose` 提交，页面显示目标、规划路径、剩余距离、耗时和恢复次数。服务不切换运动模式，不直接发送速度。只允许在已知空闲栅格内选点，通行性和避障仍由 Nav2 判断。
 6. 「取消导航」只取消此 Web 发起的目标。浏览器关闭或断网不会自动取消已送达的目标。取消请求需要 Nav2 确认，不能代替硬件急停。请在现场保留独立急停措施，核对机器人已停稳后再停服务。
+
+### 导航控制器
+
+首次使用默认选中「RPP · 纯追踪」。若希望机器人在保持朝向时左右移动，可选「G1 全向 · 支持横移」。先确认当前步态支持横移并检查侧方盲区。全向模式下巡航速度为 0.45 m/s，横移上限为 0.22 m/s，转向上限为 0.65 rad/s。详见 [控制器配置](../../README_g1.md#选择-g1-导航控制器)。
+
+启动时记录选项到 `~/.ros/g1_web/controller`。服务运行期间选择框锁定，「运行状态」中的 Nav2 行显示从 `/controller_server` 读取的 `FollowPath.plugin`。托管导航中未确认插件或插件与所选配置不符时，暂不接受新目标。终端启动的外部导航使用自己的配置。独立遥控建图不启用 Nav2，也不改变上次的选择。
+
+地图和里程计 TF 就绪后，启动程序会检查各节点的生命周期服务，再请求 Nav2 激活。若定位已匹配但 Nav2 持续未连接，在「运行日志」中检索 `g1_nav2_startup` 或 `lifecycle_manager_navigation`，可查看启动阶段的重试和失败原因。
 
 ### 地图视角
 
@@ -75,6 +83,7 @@ systemctl --user status g1-web.service
 | 点云 | `/camera/obstacles` 按采集时间变换到 odom，保留高度 0.12–2 m 范围，4 cm 平面去重，每次最多 1200 点，每点两个小端 int16，最大 4800 字节。超过 1.5 秒清除 |
 | 坐标和机器人 | TF 的 map、odom、base_footprint，`/local_costmap/published_footprint`，路径取自 `/plan` |
 | 定位状态 | 需要新鲜 TF、实时地图、3 秒内的 `/info`，以及最近 30 秒的 RTAB-Map 匹配事件或低方差 `/localization_pose`。这是操作界面的就绪判断，不能保证物理位置正确 |
+| 定位算法 | 仅加载已有地图时显示。启动用 SIFT，确认定位后切回 GFTT + ORB。手动初始化或连续 30 秒无有效匹配后重新启用 SIFT。算法切换记录在日志中，参数回读失败时显示重试，状态消息中断超过 4 秒后清除旧值 |
 | 导航门限 | 另需新鲜障碍观测和局部代价地图、可用 Nav2 动作服务、`/g1_cmd_vel_bridge/status` 在线并未阻塞，且没有活动目标 |
 
 前端实时导航轮询间隔 245 ms，独立建图 180 ms，离线预览 1100 ms，后台标签暂停轮询。各客户端共用服务端索引 PNG 和点云缓存。为避免图层在请求途中更新而丢帧，每层最多保留 4 个不超过 512 KiB 的历史版本。只有启用且修订号变化的图层会再次下载，支持 HTTP deflate。左下角速率为当前浏览器收到的 API 响应体估算，不含 HTTP、TCP 和 DDS 开销。
@@ -100,5 +109,5 @@ loginctl show-user "$USER" -p Linger
 ```bash
 cd ~/spacemit_robot
 source output/staging/setup.bash
-ctest --test-dir output/build/ros2/application/humanoid -R '^g1_web$' --output-on-failure
+ctest --test-dir output/build/ros2/application/humanoid -R '^g1_(web|omni_controller)$' --output-on-failure
 ```

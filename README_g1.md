@@ -15,7 +15,7 @@ Hiking 深度、RealSense 桥接及时间同步脚本见 [G1 脚本说明](scrip
 - `g1_body_tf_node` / `g1_body_tf.launch.py`：只读订阅远程 operator 反馈，按腰部
   关节反馈和 pelvis IMU 姿态发布动态 TF，相机安装外参为静态 TF。
 - `g1_rgbd_slam.launch.py`：启动 RTAB-Map 建图／定位、深度点云及地面／障碍物分割。
-- `g1_rgbd_nav2.launch.py`：使用 `config/g1/g1_rgbd_nav2_params.yaml` 启动 Nav2 导航节点。
+- `g1_rgbd_nav2.launch.py`：启动 Nav2，可选 RPP 纯追踪或 G1 全向控制器。
 - `fastlio_odom_converter_node` / `fastlio_odom.launch.py`：将 Fast LIO2 `/Odometry`
   转换为平面 `/odom` 和 `odom -> base_footprint` TF。
 
@@ -369,8 +369,8 @@ ros2 run tf2_ros tf2_echo camera_link camera_color_optical_frame
 ### 依赖与输入
 
 除前述 native underlay 与本包外，运行环境还需 `rtabmap_slam`、`rtabmap_util`、
-`imu_complementary_filter`、`nav2_bringup`、`nav2_navfn_planner` 和
-`nav2_regulated_pure_pursuit_controller`；
+`imu_complementary_filter`、`nav2_bringup`、`nav2_theta_star_planner`、
+`nav2_velocity_smoother` 和 `nav2_regulated_pure_pursuit_controller`。
 启用可视化时还需 `rtabmap_viz`。完整运行依赖见 [`package.xml`](package.xml)。
 
 启动前需由上游提供以下话题和 TF；实机默认使用系统时间 `use_sim_time:=false`：
@@ -447,15 +447,22 @@ Nav2 -> velocity_smoother -> /cmd_vel -> g1_cmd_vel_bridge -> native operator �
 ```
 
 这套配置使用深度点云，无需 `/scan`。SLAM launch 始终启动点云与分割节点，
-`start_viz` 仅控制 `rtabmap_viz`，不启动 RViz。Nav2 launch 仅包含
-`nav2_bringup/navigation_launch.py`，自动激活导航节点，不启动 AMCL 或 map server。
+`start_viz` 仅控制 `rtabmap_viz`，不启动 RViz。Nav2 launch 引入
+`nav2_bringup/navigation_launch.py`，不启动 AMCL 或 map server。
+
+启动时 `g1_nav2_startup.py` 最多等待 120 秒让地图和里程计 TF 就绪，然后读取
+生命周期管理器的节点列表，确认所有 `get_state` 服务均有响应且节点均未配置，
+再向 `/lifecycle_manager_navigation/manage_nodes` 请求启动。若管理器明确返回失败，
+仅在全部未配置或仅首个控制器处于 inactive 时允许重试一次。后者会先清理尚未激活的
+控制器。若启动结果未知、已有节点激活或重试失败，停止自动处理并记录错误。
+该脚本在启动结束后退出，不在导航过程中重启节点。
 
 ### 参数、地图与定位
 
 | launch | 参数与默认值 |
 | --- | --- |
 | `g1_rgbd_slam.launch.py` | `use_sim_time:=false`、`localization:=false`、`odom_tf_linear_variance:=0.0001`、`odom_tf_angular_variance:=0.0001`、`use_imu:=true`、`imu_raw_topic:=/camera/imu`、`imu_filtered_topic:=/camera/imu_filtered`、`imu_gain_acc:=0.01`、`imu_gravity_sigma:=0.3`、`start_viz:=false`、`database_path:=$HOME/.ros/g1_rgbd_map.db` |
-| `g1_rgbd_nav2.launch.py` | `use_sim_time:=false`、`params:=<humanoid 安装目录>/config/g1_rgbd_nav2_params.yaml` |
+| `g1_rgbd_nav2.launch.py` | `use_sim_time:=false`、`mapping:=false`、`controller:=rpp`，显式传入 `params` 时优先使用指定的完整 YAML |
 
 当前 `odom_frame_id=odom`，RTAB-Map 从 TF 获取里程计，不读取 `/odom` 消息中的协方差。
 `odom_tf_linear_variance` 的单位为 m²，`odom_tf_angular_variance` 的单位为 rad²；
@@ -475,6 +482,18 @@ ros2 launch humanoid g1_rgbd_slam.launch.py localization:=true \
 ```
 
 定位模式设置 `Mem/IncrementalMemory=false`、`Mem/InitWMWithAllNodes=true`。
+仅此模式启动 `g1_localization_node`，自动切换 RTAB-Map 的视觉配准算法。
+启动时用 SIFT 重新提取候选位置的特征（`Vis/FeatureType=1`、
+`SIFT/ContrastThreshold=0.006`、`RGBD/LoopClosureReextractFeatures=true`）。
+收到有效的 `/info` 匹配事件或 map 系下低方差的 `/localization_pose` 后，
+在线恢复 GFTT + ORB（对应参数为 `8`、`0.04`、`false`），不重启 RTAB-Map。
+只出现候选约束、栅格或 TF 时继续等待。手动发布 `/initialpose` 或连续 30 秒无有效
+匹配时重新启用 SIFT。该过程保留视觉词典和匹配门槛，建图模式沿用原参数。
+可用 `ros2 topic echo /g1/localization/status` 查看切换状态。节点通过
+`/rtabmap/set_parameters_atomically` 一次提交三项字符串参数，调用
+`/rtabmap/update_parameters` 刷新 RTAB-Map，回读一致后才报告
+`sift` 或 `orb`。读写失败时记录警告并自动重试。
+
 也可将当前 `/map` 导出为二维栅格，但栅格文件不能替代 RTAB-Map 的视觉定位数据库：
 
 ```bash
@@ -486,7 +505,34 @@ ros2 run nav2_map_server map_saver_cli -f "$HOME/g1_map" \
 仿真发布 `/clock`。Nav2 launch 会用该参数覆盖 YAML 中的 `use_sim_time`。
 完整仿真也可直接按 `humanoid_mujoco` 的 README 启动，避免重复启动同一组节点。
 
-导航参数集中在 [`config/g1/g1_rgbd_nav2_params.yaml`](config/g1/g1_rgbd_nav2_params.yaml)。
+### 选择 G1 导航控制器
+
+两种配置共用 Theta* 全局规划器。启动时选择一套，切换前先结束任务并停止导航。
+使用 [Web 控制台](web/g1/README.md) 时，直接在「导航控制器」中选择，无需重复运行下列命令。
+
+| 参数 | 路径跟踪和速度平滑 | 到达容差（位置、朝向） |
+| --- | --- | --- |
+| [`controller:=rpp`](config/g1/g1_rgbd_nav2_params.yaml)（默认） | Regulated Pure Pursuit，巡航 0.50 m/s，横向速度为零 | 0.20 m、1.50 rad |
+| [`controller:=omni`](config/g1/g1_rgbd_nav2_omni.yaml) | G1 全向，巡航 0.45 m/s，横移上限 0.22 m/s，转向上限 0.65 rad/s | 0.20 m、1.50 rad |
+
+```bash
+ros2 launch humanoid g1_rgbd_nav2.launch.py controller:=omni
+# 另一个已加载相同 ROS 环境的终端
+ros2 param get /controller_server FollowPath.plugin
+```
+
+全向配置应返回 `humanoid::G1OmniController`。本包独立编译和注册该插件，算法移植自
+`humanoid_mujoco` 的 G1 全向控制器（`9053f18`），实机不需要加载仿真包。边建图边导航时
+在任一配置上追加 `mapping:=true`，将规划限制在已知区域。
+
+全向控制器沿路径切线调整朝向，用横移修正侧向偏差。目标在 1.5 m 以内、路径近似直达且目标
+朝向接近当前朝向时，优先保持朝向平移。横移时允许最多 0.08 m/s 的负向纵向速度补偿前漂。
+控制器按 1 秒预测窗口检查局部代价地图中的机身足迹，遇到阻挡、未知栅格或越界会报告失败。
+先确认所选 RL 步态支持横移，并留意前置相机的侧方盲区。调整 `FollowPath` 速度时同步核对
+`velocity_smoother` 的三轴限速与加减速设置。
+
+### 代价地图
+
 局部和全局代价地图都使用二维 `ObstacleLayer`。两者用 `/camera/obstacles` 标记和清除障碍，
 用 `/camera/ground` 仅做射线清除。射线按 XY 平面投影，地面重新可见后可清除同一平面位置
 不同高度的旧标记。全局地图保留 `StaticLayer`，静态地图中的障碍不会随地面射线清除。
@@ -496,16 +542,8 @@ ros2 run nav2_map_server map_saver_cli -f "$HOME/g1_map" \
 相机近距离盲区不能仅凭代价地图判断安全。首次使用时保持机器人静止，用可见障碍物验证
 放入、保留和移走时的两张代价地图，再进行行走测试。
 
-当前使用 NavFn 全局规划、Regulated Pure Pursuit 路径跟踪和
-速度平滑；限速参考 native `humanoid_unitree_g1/config/g1.yaml` 中三种常规运控
-（`stand`、`walk_mjlab`、`walk_rlgym`）的共同范围：纵向 `[-0.4, 0.7] m/s`、
-角速度 `[-1.0, 1.0] rad/s`。当前导航禁用倒退，平滑器纵向限速为 `[0.0, 0.7] m/s`，
-不输出横向速度。巡航速度为 `0.6 m/s`，接近目标及
-曲率／代价调速的最低速度为 `0.15 m/s`，为 MJLab 的 `0.1` 步态相位阈值留出余量。
-纵向／角向加速度为 `1.0 m/s²`／`2.0 rad/s²`，减速度幅值为 `2.5 m/s²`／
-`2.5 rad/s²`，与 native `operator_service.teleop` 配置一致。若使用限速更低的自定义
-机器人配置（如 `g1_rgbd.yaml`），需同步下调 Nav2 限速；更换策略或平台后，仍需验证
-速度范围、机体 footprint、障碍物高度与目标容差。自定义配置示例：
+若使用限速更低的自定义机器人配置，需同步下调 Nav2 限速。更换策略或平台后，仍需验证
+速度范围、机体 footprint、障碍物高度与目标容差。可按以下方式加载自定义配置或查看参数。
 
 ```bash
 ros2 launch humanoid g1_rgbd_nav2.launch.py params:=/绝对路径/g1_nav2.yaml

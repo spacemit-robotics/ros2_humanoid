@@ -163,7 +163,7 @@ ros2 launch visualization display_g1_rgbd_2d.launch.py
 
 ## 导航
 
-可通过 [G1 Web 控制台](web/g1/README.md) 管理地图、启动定位与 Nav2、选点导航和查看运行日志。
+可通过 [G1 Web 控制台](web/g1/README.md) 管理地图、选择 RPP 或 G1 全向控制器、启动定位与 Nav2、选点导航和查看运行日志。
 使用控制台托管启动时，保留相机服务，不要同时在终端重复启动速度桥、固定 TF、里程计、定位和 Nav2。
 已分步启动的 ROS 节点也可以直接接入控制台。
 
@@ -177,6 +177,9 @@ ros2 launch humanoid g1_rgbd_slam.launch.py localization:=true
 ```
 
 ### nav2
+
+默认使用 RPP。需要自动横移时，给下方命令追加 `controller:=omni`。动态建图导航还需追加
+`mapping:=true`。切换前先停止原导航服务。详见 [G1 导航控制器](README_g1.md#选择-g1-导航控制器)。
 
 ```bash
 source ~/spacemit_robot/output/staging/setup.bash

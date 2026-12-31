@@ -295,6 +295,26 @@ code {
     box-shadow: 0 1px 4px #213b601c;
     opacity: 1;
 }
+#controllerRow {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-top: 12px;
+    font-size: 13px;
+    color: #475c78;
+}
+#controller {
+    flex: 1;
+    min-width: 0;
+    cursor: pointer;
+    font-weight: 500;
+}
+#controller:disabled {
+    color: #54667d;
+    background: var(--bg);
+    cursor: default;
+    opacity: 1;
+}
 .library {
     margin: 8px 0 12px;
     padding-bottom: 12px;

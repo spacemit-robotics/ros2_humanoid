@@ -41,6 +41,16 @@ else
     inputs+=("$db")
     slam_args=(localization:=true database_path:="$db")
 fi
+if [[ "$working" != manual_* ]]; then
+    controller=rpp
+    if [[ -f "$root/controller" ]]; then
+        IFS= read -r controller < "$root/controller"
+    fi
+    case "$controller" in
+        rpp|omni) nav_args+=("controller:=$controller") ;;
+        *) echo "Invalid G1 navigation controller" >&2; exit 1 ;;
+    esac
+fi
 odom="$HOME/start_odom.sh"
 if [[ ! -x "$odom" ]]; then
     odom="$HOME/spacemit_robot/output/staging/lib/humanoid/start_odom.sh"

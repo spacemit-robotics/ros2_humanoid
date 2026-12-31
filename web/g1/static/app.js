@@ -15,10 +15,12 @@ const teleop = createTeleop(api, toast);
 const icon = (name) => '<svg><use href="#i-' + name + '"/></svg>';
 const radians = Math.PI / 180;
 const layers = new Map();
+const controllerNames = { rpp: 'RPP 纯追踪', omni: 'G1 全向', other: '其他控制器' };
 let state = {},
     connected = false,
     mode = '',
     navMode = 'localization',
+    controllerChoice = '',
     manualPage = location.hash === '#mapping',
     received = 0,
     target = null,
@@ -479,12 +481,17 @@ function hint(s, active, mapping) {
     if (!active) {
         if (mapping) return '启动后创建独立地图，可在已建区域导航，停稳后可随时保存。';
         if (!s.selected) return '请在地图管理中选用已有地图，或切换到边建图边导航。';
-        return '启动后将使用 RTAB-Map 自动定位，定位偏差时可手动设置初始位姿。';
+        return '启动后用 SIFT 自动定位，匹配成功后切回 GFTT + ORB。可手动设置初始位姿。';
     }
     if (s.busy) return '任务执行中，请保持现场安全。';
+    if (s.stack === 'active' && s.nav && s.activeController !== s.controller)
+        return s.activeController
+            ? '实际控制器与所选配置不符，请停止导航服务并检查运行日志。'
+            : '正在确认 Nav2 实际加载的控制器。';
     if (!s.live) return '等待 RTAB-Map 发布实时栅格地图。';
     if (mapping && !s.tracking) return '等待建图数据与机器人位姿。';
     if (!mapping && !s.matched) return '等待 RTAB-Map 匹配，可手动设置初始位姿。';
+    if (!s.nav) return '等待 Nav2 启动。如果持续未连接，请查看运行日志中的生命周期管理器消息。';
     if (!s.allowed) return '等待速度桥在线并允许导航。';
     if (!s.canGoal) return '等待 Nav2、点云和局部代价地图就绪。';
     return mapping
@@ -525,6 +532,11 @@ function update() {
     $('navigation').classList.toggle('active', !manualPage);
     $('mapping').classList.toggle('active', manualPage);
     $('navModes').hidden = manualPage;
+    $('controllerRow').hidden = manualPage || other || (s.external && !running);
+    $('controller').disabled = !idle();
+    if (active && s.mode !== 'manual') controllerChoice = '';
+    const controller = controllerChoice || s.controller || 'rpp';
+    if ($('controller').value !== controller) $('controller').value = controller;
     $('navLabel').hidden = $('nav2').hidden = manualPage;
     $('canvas').setAttribute(
         'aria-label',
@@ -608,9 +620,22 @@ function update() {
     if (mapping)
         status('loc', connected && s.tracking, '建图中', connected && s.info ? '初始化中' : '未连接');
     else status('loc', connected && s.matched, '已匹配', connected && s.info ? '匹配中' : '未连接');
+    $('algorithmLabel').hidden = $('algorithm').hidden = mapping;
+    const algorithm = connected && active && s.localizationAlgorithm;
+    const labels = {
+        waiting: '等待参数服务',
+        sift: 'SIFT',
+        orb: 'GFTT + ORB',
+        to_sift: '切换至 SIFT',
+        to_orb: '切换至 GFTT + ORB',
+        error: '确认失败，重试中',
+    };
+    const pending = !connected ? '未连接' : active ? '等待确认' : '待启动';
+    status('algorithm', algorithm === 'sift' || algorithm === 'orb', labels[algorithm], labels[algorithm] || pending);
+    $('algorithm').classList.toggle('bad', algorithm === 'error');
     status('tf', connected && s.odom && s.robot, '正常');
     status('cloud', connected && s.cloud, (s.layers?.cloud?.count || 0) + ' 点');
-    status('nav2', connected && s.nav, '已连接');
+    status('nav2', connected && s.nav, controllerNames[s.activeController] || '已连接 · 待确认');
     status(
         'bridge',
         connected && s.allowed,
@@ -846,20 +871,26 @@ for (const [id, choice] of [
     };
 }
 
+$('controller').onchange = () => {
+    controllerChoice = $('controller').value;
+};
+
 $('start').onclick = () => {
     if (otherPage(state)) return switchPage(!manualPage);
     const stop = state.stack === 'active';
     const params = { mode: manualPage ? 'manual' : navMode, selected: state.selected };
+    if (!manualPage) params.controller = $('controller').value;
     const mapping = params.mode !== 'localization';
     const service = manualPage ? '建图服务' : '导航服务';
     const nodes = manualPage
         ? '速度桥、固定 TF、里程计和 RTAB-Map'
-        : '速度桥、固定 TF、里程计、RTAB-Map 和 Nav2';
+        : '速度桥、固定 TF、里程计、RTAB-Map 和 Nav2（' + controllerNames[params.controller] + '）';
     const detail = stop
         ? '请确认机器人已停稳。将停止' + nodes + '。' + (mapping ? '本次工作地图将保留在地图列表中。' : '')
         : (mapping ? '将创建独立地图，启动' : '将加载 ' + state.selected + '.db 自动定位，启动') +
           nodes +
           '。请确认机器人静止，传感器已连接，现场安全。' +
+          (params.controller === 'omni' ? '全向控制器允许横移，请确认步态支持横移，侧方无障碍。' : '') +
           (manualPage ? '遥控需手动启用，无自动避障，请保持急停可用。' : '');
     const working = state.working;
     promptAction(

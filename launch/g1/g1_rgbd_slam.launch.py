@@ -172,8 +172,20 @@ def generate_launch_description():
             parameters=[slam_parameters, {
                 'Mem/IncrementalMemory': 'false',
                 'Mem/InitWMWithAllNodes': 'true',
+                # 仅对候选位置做 SIFT 复核，保留已有地图的视觉词典。
+                'RGBD/LoopClosureReextractFeatures': 'true',
+                'Vis/FeatureType': '1',
+                'SIFT/ContrastThreshold': '0.006',
             }],
             remappings=slam_remappings,
+        ),
+
+        # 确认定位后在线恢复 GFTT/ORB，重新定位时再启用 SIFT。
+        Node(
+            condition=IfCondition(localization),
+            package='humanoid', executable='g1_localization_node',
+            name='g1_localization', output='screen',
+            parameters=[{'use_sim_time': sim_time}],
         ),
 
         # 可视化：通过 start_viz 参数选择是否启动。

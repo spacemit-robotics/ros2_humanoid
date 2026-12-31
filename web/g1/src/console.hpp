@@ -25,6 +25,7 @@ public:
     void Process(const Executor& execute);
     bool Mapping();
     bool Manual();
+    bool ControllerReady(const std::string& active);
     std::function<void()> backup;
     Log log;
 
@@ -34,7 +35,7 @@ private:
     void Command(const std::string& op, const Json& body, Grid* snapshot = nullptr);
     Response Api(const std::string& op, const Json& body, const std::string& peer);
     Library maps_;
-    std::string selected_, mapping_name_;
+    std::string selected_, mapping_name_, controller_ = "rpp";
     std::map<std::string, Response> assets_;
     std::mutex data_, operations_, dispatch_, queue_;
     std::map<std::string, Layer> layers_;
